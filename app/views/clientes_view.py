@@ -17,7 +17,7 @@ aparece ao abrir a ficha do cliente.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtWidgets import (
     QButtonGroup,
     QHBoxLayout,
@@ -80,6 +80,7 @@ class ClientesView(QWidget):
         self._timer_busca.timeout.connect(self._carregar)
         self._campo_busca.textChanged.connect(lambda _texto: self._timer_busca.start())
         self._campo_busca.returnPressed.connect(self._enter_na_busca)
+        self._campo_busca.installEventFilter(self)  # setas andam pela lista
 
         botao_novo_cliente = QPushButton("+ Novo Cliente")
         botao_novo_cliente.setIcon(icone("USER_PLUS"))
@@ -256,6 +257,22 @@ class ClientesView(QWidget):
         dialogo = CadastrarClienteDialog(self._usuario_logado, self)
         dialogo.exec()
         self._carregar()
+
+    def eventFilter(self, objeto, evento) -> bool:  # noqa: N802 (nome exigido pelo Qt)
+        """Setas para cima/baixo na busca andam pela lista (Enter abre a ficha)."""
+        if objeto is self._campo_busca and evento.type() == QEvent.Type.KeyPress:
+            passo = {Qt.Key.Key_Down: 1, Qt.Key.Key_Up: -1}.get(evento.key())
+            if passo is not None:
+                if self._timer_busca.isActive():
+                    self._timer_busca.stop()
+                    self._carregar()
+                total = self._tabela.rowCount()
+                if total:
+                    linha = max(0, min(total - 1, self._tabela.currentRow() + passo))
+                    self._tabela.selectRow(linha)
+                    self._tabela.scrollToItem(self._tabela.item(linha, 0))
+                return True
+        return super().eventFilter(objeto, evento)
 
     def _enter_na_busca(self) -> None:
         """Enter na busca abre a ficha da linha selecionada (ou da primeira)."""

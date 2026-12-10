@@ -36,7 +36,9 @@ from app.views.backup_view import BackupView
 from app.views.clientes_view import ClientesView
 from app.views.configuracoes_view import ConfiguracoesView
 from app.views.notificacoes_view import NotificacoesDialog
+from app.views.adicionar_compra_view import AdicionarCompraDialog
 from app.views.novo_lancamento_dialog import NovoLancamentoDialog
+from app.views.receber_conta_view import ReceberContaDialog
 from app.views.painel_inicio_view import PainelInicioView
 from app.views.relatorio_view import RelatorioView
 from app.views.saldos_view import SaldosView
@@ -134,6 +136,15 @@ class MainWindow(QMainWindow):
 
         self._atalho_buscar_cliente = QShortcut(QKeySequence("Ctrl+F"), self)
         self._atalho_buscar_cliente.activated.connect(lambda: self._focar_clientes(view_clientes))
+
+        # F2/F3: lançar compra / receber de qualquer tela, só com o teclado
+        # (a busca do cliente começa já com o cursor no campo).
+        self._atalho_nova_compra = QShortcut(QKeySequence("F2"), self)
+        self._atalho_nova_compra.activated.connect(
+            lambda: AdicionarCompraDialog(self._usuario, parent=self).exec()
+        )
+        self._atalho_receber = QShortcut(QKeySequence("F3"), self)
+        self._atalho_receber.activated.connect(lambda: ReceberContaDialog(self._usuario, parent=self).exec())
 
         self._atalho_sair = QShortcut(QKeySequence("Ctrl+Q"), self)
         self._atalho_sair.activated.connect(self.close)
@@ -251,6 +262,7 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(20, 14, 20, 14)
 
         botao_novo_lancamento = QPushButton("+ Novo Lançamento")
+        botao_novo_lancamento.setToolTip("Atalhos: F2 = Compra, F3 = Pagamento")
         botao_novo_lancamento.setProperty("importancia", "primaria")
         botao_novo_lancamento.clicked.connect(self._abrir_novo_lancamento)
 

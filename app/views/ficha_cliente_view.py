@@ -23,7 +23,8 @@ assim que é aberta.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -47,6 +48,7 @@ from app.services.cliente_service import ClienteFicha
 from app.utils.documentos import formatar_data_hora_compra, montar_html_extrato_cliente
 from app.utils.exceptions import ErroDeNegocio
 from app.utils.icons import icone
+from app.views.componentes import preparar_para_teclado
 from app.utils.impressao import exibir_pre_visualizacao_impressao
 from app.utils.formatacao import formatar_reais
 from app.views.adicionar_compra_view import AdicionarCompraDialog
@@ -107,9 +109,9 @@ class FichaClienteView(QDialog):
         layout_card.addWidget(self._label_saldo_valor)
         layout_card.addWidget(self._label_limite_disponivel)
 
-        botao_adicionar_compra = QPushButton("+ Nova Compra")
+        botao_adicionar_compra = QPushButton("+ Nova Compra (F2)")
         botao_adicionar_compra.setIcon(icone("SHOPPING_CART_PLUS", tamanho=22, cor="#ffffff"))
-        botao_receber_conta = QPushButton("Receber Pagamento")
+        botao_receber_conta = QPushButton("Receber Pagamento (F3)")
         botao_receber_conta.setIcon(icone("CASH_BANKNOTE", tamanho=22, cor="#ffffff"))
         for botao_principal in (botao_adicionar_compra, botao_receber_conta):
             botao_principal.setProperty("importancia", "primaria")
@@ -119,6 +121,9 @@ class FichaClienteView(QDialog):
             botao_principal.setIconSize(QSize(22, 22))
         botao_adicionar_compra.clicked.connect(self._adicionar_compra)
         botao_receber_conta.clicked.connect(self._receber_conta)
+        self._botao_nova_compra = botao_adicionar_compra
+        QShortcut(QKeySequence("F2"), self).activated.connect(self._adicionar_compra)
+        QShortcut(QKeySequence("F3"), self).activated.connect(self._receber_conta)
 
         layout_botoes_principais = QHBoxLayout()
         layout_botoes_principais.addWidget(botao_adicionar_compra)
@@ -185,8 +190,14 @@ class FichaClienteView(QDialog):
         layout.addLayout(layout_botoes_extrato)
         layout.addLayout(layout_botoes_secundarios)
         self.setLayout(layout)
+        preparar_para_teclado(self)
 
         self._carregar_ficha()
+
+    def showEvent(self, evento) -> None:  # noqa: N802 (nome exigido pelo Qt)
+        """Abre com "Nova Compra" selecionado (Enter já lança uma compra)."""
+        super().showEvent(evento)
+        QTimer.singleShot(0, self._botao_nova_compra.setFocus)
 
     def _carregar_ficha(self) -> None:
         try:

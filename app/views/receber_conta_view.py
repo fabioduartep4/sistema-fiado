@@ -17,7 +17,7 @@ from __future__ import annotations
 from decimal import Decimal, InvalidOperation
 from typing import Optional
 
-from PySide6.QtCore import QDate, QTimer, Qt, Signal
+from PySide6.QtCore import QDate, QEvent, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
     QDateEdit,
     QDialog,
@@ -49,6 +49,7 @@ from app.views.componentes import (
     TAMANHO_MINIMO_DIALOGO_LANCAMENTO,
     CampoBuscaClienteWidget,
     desligar_botao_padrao,
+    preparar_para_teclado,
 )
 
 
@@ -129,8 +130,9 @@ class ReceberContaView(QWidget):
 
         self._lista_compras_abertas = QListWidget()
         self._lista_compras_abertas.setMaximumHeight(150)
-        self._lista_compras_abertas.setSelectionMode(QListWidget.SelectionMode.NoSelection)
-        self._lista_compras_abertas.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        # Pelo teclado: Tab chega na lista, as setas andam e Espaço marca/desmarca.
+        self._lista_compras_abertas.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
+        self._lista_compras_abertas.installEventFilter(self)
         self._lista_compras_abertas.itemChanged.connect(self._atualizar_selecao)
         self._lista_compras_abertas.itemPressed.connect(self._guardar_estado_ao_pressionar)
         self._lista_compras_abertas.itemClicked.connect(self._alternar_ao_clicar_na_linha)
@@ -252,6 +254,20 @@ class ReceberContaView(QWidget):
 
         self._label_total_em_aberto.setText(f"Total em aberto: {formatar_reais(ficha.total_em_aberto)}")
         self._atualizar_selecao()
+
+    def eventFilter(self, objeto, evento) -> bool:  # noqa: N802 (nome exigido pelo Qt)
+        """Espaço (ou Enter) na lista de contas marca/desmarca a conta selecionada."""
+        if (
+            objeto is self._lista_compras_abertas
+            and evento.type() == QEvent.Type.KeyPress
+            and evento.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter)
+        ):
+            item = self._lista_compras_abertas.currentItem()
+            if item is not None and item.data(Qt.ItemDataRole.UserRole) is not None:
+                marcado = item.checkState() == Qt.CheckState.Checked
+                item.setCheckState(Qt.CheckState.Unchecked if marcado else Qt.CheckState.Checked)
+            return True
+        return super().eventFilter(objeto, evento)
 
     def _guardar_estado_ao_pressionar(self, item: QListWidgetItem) -> None:
         self._estado_ao_pressionar = (item, item.checkState())
@@ -434,6 +450,7 @@ class ReceberContaDialog(QDialog):
         layout.addWidget(botao_fechar)
         self.setLayout(layout)
         desligar_botao_padrao(self)
+        preparar_para_teclado(self)
 
     def showEvent(self, evento) -> None:  # noqa: N802 (nome exigido pelo Qt)
         super().showEvent(evento)

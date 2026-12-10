@@ -46,6 +46,7 @@ from app.views.componentes import (
     TAMANHO_MINIMO_DIALOGO_LANCAMENTO,
     CampoBuscaClienteWidget,
     desligar_botao_padrao,
+    preparar_para_teclado,
 )
 
 _ID_NENHUM_COMPRADOR = "__nenhum__"
@@ -303,6 +304,7 @@ class AdicionarCompraDialog(QDialog):
         layout.addWidget(botao_fechar)
         self.setLayout(layout)
         desligar_botao_padrao(self)
+        preparar_para_teclado(self)
 
     def showEvent(self, evento) -> None:  # noqa: N802 (nome exigido pelo Qt)
         super().showEvent(evento)

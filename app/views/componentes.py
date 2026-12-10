@@ -10,15 +10,17 @@ ver ``app.views.clientes_view``).
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
+    QDateEdit,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -281,3 +283,65 @@ def desligar_botao_padrao(dialogo: QWidget) -> None:
     for botao in dialogo.findChildren(QPushButton):
         botao.setAutoDefault(False)
         botao.setDefault(False)
+
+
+def _mover_foco(widget: QWidget, para_frente: bool) -> None:
+    """Passa o foco para o próximo (ou anterior) campo da janela, como o Tab faz."""
+    atual = widget
+    for _ in range(200):  # a cadeia de foco é circular: um limite só por segurança
+        atual = atual.nextInFocusChain() if para_frente else atual.previousInFocusChain()
+        if atual is widget:
+            return
+        if widget.isAncestorOf(atual):
+            continue  # partes internas do próprio campo (ex.: o texto da data)
+        if (
+            atual.focusPolicy() & Qt.FocusPolicy.TabFocus
+            and atual.isVisible()
+            and atual.isEnabled()
+            and atual.window() is widget.window()
+        ):
+            atual.setFocus(Qt.FocusReason.TabFocusReason if para_frente else Qt.FocusReason.BacktabFocusReason)
+            return
+
+
+class _FiltroTeclado(QObject):
+    """Enter num botão selecionado aciona o botão; Tab num campo de data sai
+    do campo (em vez de andar entre dia, mês e ano)."""
+
+    def eventFilter(self, objeto, evento) -> bool:  # noqa: N802 (nome exigido pelo Qt)
+        if evento.type() != QEvent.Type.KeyPress:
+            return False
+        tecla = evento.key()
+        if isinstance(objeto, QPushButton) and tecla in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if objeto.isEnabled():
+                objeto.click()
+            return True
+        if isinstance(objeto, QDateEdit) and tecla in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+            para_frente = tecla == Qt.Key.Key_Tab and not (evento.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            _mover_foco(objeto, para_frente)
+            return True
+        return False
+
+
+def preparar_para_teclado(janela: QWidget) -> None:
+    """Deixa uma janela utilizável só com o teclado.
+
+    - Enter aciona o botão que estiver selecionado (Espaço também, como
+      sempre) — mas só ele: Enter num campo de texto continua fazendo só o
+      que o campo ligou (ver :func:`desligar_botao_padrao`);
+    - Tab sai do campo de Observações (antes ficava preso nele, inserindo
+      espaçamento no texto) e do campo de data de uma vez só.
+
+    Chame depois de montar todos os campos e botões da janela.
+    """
+    filtro = _FiltroTeclado(janela)
+    # Referência guardada na janela: sem ela o Python descarta o filtro e ele
+    # para de funcionar em silêncio.
+    janela._filtro_teclado = filtro  # type: ignore[attr-defined]
+    for botao in janela.findChildren(QPushButton):
+        botao.installEventFilter(filtro)
+    for campo_data in janela.findChildren(QDateEdit):
+        campo_data.installEventFilter(filtro)
+    for campo_texto in janela.findChildren(QTextEdit):
+        campo_texto.setTabChangesFocus(True)
+
