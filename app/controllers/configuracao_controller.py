@@ -6,6 +6,8 @@ o ``app.services.configuracao_service``.
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 from app.services import configuracao_service, juros_service
 from app.services.auth_service import UsuarioAutenticado
 from app.services.configuracao_service import ModoDataPadrao, ModoTema
@@ -43,7 +45,11 @@ class ConfiguracaoController:
         """Como os juros por atraso estão configurados."""
         return juros_service.obter_configuracao()
 
-    def definir_juros(self, ativo: bool, dias_para_comecar: int) -> None:
-        """Liga/desliga os juros por atraso e define o prazo (só Administrador)."""
-        juros_service.definir_configuracao(self.usuario_logado, ativo, dias_para_comecar)
+    def definir_juros(
+        self, ativo: bool, dias_para_comecar: int, multa_percentual: Decimal, acrescimo_percentual: Decimal
+    ) -> None:
+        """Liga/desliga os juros por atraso e define prazo e porcentagens (só Administrador)."""
+        juros_service.definir_configuracao(
+            self.usuario_logado, ativo, dias_para_comecar, multa_percentual, acrescimo_percentual
+        )
 

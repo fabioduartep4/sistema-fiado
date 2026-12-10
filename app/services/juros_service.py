@@ -3,9 +3,11 @@
 Regra (por compra, contando da data da compra):
 
 - até ``dias_para_comecar`` dias (padrão 45) de atraso: sem juros;
-- ao completar esse prazo: multa de **5%** sobre o valor da compra;
-- a cada **7 dias** depois disso: mais **1%**, sobre o valor já com juros
-  (composto).
+- ao completar esse prazo: multa (padrão **5%**) sobre o valor da compra;
+- a cada **7 dias** depois disso: mais um acréscimo (padrão **1%**), sobre
+  o valor já com juros (composto).
+
+O prazo e as duas porcentagens são alterados em Configurações.
 
 Exemplo com R$ 100,00 e prazo de 45 dias: R$ 105,00 no 45º dia, R$ 106,05
 no 52º, R$ 107,11 no 59º...
@@ -15,9 +17,8 @@ registrados quando são pagos (``pagamento_compra.valor_juros``) ou
 dispensados (``pagamentos.juros_dispensado``). Uma compra "Resto" conta da
 data da compra original (``compras.data_inicio_juros``).
 
-Liga e desliga em Configurações (começa desligado). Ao ligar, nenhuma conta
-ganha juros naquele dia: compras mais antigas que a data em que foi ligado
-contam o prazo a partir dessa data.
+Liga e desliga em Configurações (começa desligado). Ao ligar, os juros já
+valem desde a data de cada compra: dívidas antigas entram com juros na hora.
 """
 
 from __future__ import annotations
@@ -39,14 +40,16 @@ from app.services.auth_service import UsuarioAutenticado
 from app.services.usuario_service import PermissaoNegadaError
 from app.utils.error_handler import tratar_erros
 
-MULTA = Decimal("0.05")
-ACRESCIMO_PERIODICO = Decimal("0.01")
+MULTA_PADRAO = Decimal("5")  # %
+ACRESCIMO_PADRAO = Decimal("1")  # % a cada DIAS_ENTRE_ACRESCIMOS
 DIAS_ENTRE_ACRESCIMOS = 7
 DIAS_PARA_COMECAR_PADRAO = 45
 
 CHAVE_ATIVO = "juros_ativo"
 CHAVE_DIAS_PARA_COMECAR = "juros_dias_para_comecar"
 CHAVE_LIGADO_EM = "juros_ligado_em"
+CHAVE_MULTA = "juros_multa_percentual"
+CHAVE_ACRESCIMO = "juros_acrescimo_percentual"
 
 _CENTAVO = Decimal("0.01")
 
@@ -57,7 +60,9 @@ class ConfiguracaoJuros:
 
     ativo: bool
     dias_para_comecar: int
-    ligado_em: Optional[date]  # desde quando estão ligados (None = nunca)
+    ligado_em: Optional[date]  # desde quando estão ligados (só informativo)
+    multa_percentual: Decimal = MULTA_PADRAO
+    acrescimo_percentual: Decimal = ACRESCIMO_PADRAO
 
 
 def _ler(session: Session, chave: str) -> Optional[str]:
@@ -77,7 +82,21 @@ def configuracao_atual(session: Session) -> ConfiguracaoJuros:
         ligado_em = date.fromisoformat(ligado_em_texto) if ligado_em_texto else None
     except ValueError:
         ligado_em = None
-    return ConfiguracaoJuros(ativo=ativo and ligado_em is not None, dias_para_comecar=dias, ligado_em=ligado_em)
+    return ConfiguracaoJuros(
+        ativo=ativo,
+        dias_para_comecar=dias,
+        ligado_em=ligado_em,
+        multa_percentual=_ler_percentual(session, CHAVE_MULTA, MULTA_PADRAO),
+        acrescimo_percentual=_ler_percentual(session, CHAVE_ACRESCIMO, ACRESCIMO_PADRAO),
+    )
+
+
+def _ler_percentual(session: Session, chave: str, padrao: Decimal) -> Decimal:
+    texto = _ler(session, chave)
+    try:
+        return Decimal(texto) if texto else padrao
+    except ArithmeticError:
+        return padrao
 
 
 @tratar_erros
@@ -88,25 +107,33 @@ def obter_configuracao() -> ConfiguracaoJuros:
 
 
 @tratar_erros
-def definir_configuracao(usuario_logado: UsuarioAutenticado, ativo: bool, dias_para_comecar: int) -> None:
-    """Liga/desliga os juros e define o prazo (só Administrador).
-
-    Ao ligar (estando desligado), guarda a data de hoje: compras mais
-    antigas contam o prazo a partir dela, para nenhuma conta ganhar juros
-    de uma vez no dia em que os juros forem ligados.
+def definir_configuracao(
+    usuario_logado: UsuarioAutenticado,
+    ativo: bool,
+    dias_para_comecar: int,
+    multa_percentual: Decimal = MULTA_PADRAO,
+    acrescimo_percentual: Decimal = ACRESCIMO_PADRAO,
+) -> None:
+    """Liga/desliga os juros e define o prazo e as porcentagens (só Administrador).
 
     Raises:
         PermissaoNegadaError: Se ``usuario_logado`` não for Administrador.
-        ValueError: Se o prazo não estiver entre 1 e 365 dias.
+        ValueError: Se o prazo não estiver entre 1 e 365 dias, ou uma
+            porcentagem não estiver entre 0 e 100.
     """
     if not usuario_logado.eh_administrador:
         raise PermissaoNegadaError("Apenas administradores podem alterar os juros.")
     if not 1 <= dias_para_comecar <= 365:
         raise ValueError("O prazo para começar os juros deve ficar entre 1 e 365 dias.")
+    for nome, valor in (("multa", multa_percentual), ("acréscimo", acrescimo_percentual)):
+        if not Decimal("0") <= valor <= Decimal("100"):
+            raise ValueError(f"A porcentagem de {nome} deve ficar entre 0% e 100%.")
 
     with session_scope() as session:
         estava_ativo = configuracao_atual(session).ativo
         configuracao_repository.definir(session, CHAVE_DIAS_PARA_COMECAR, str(dias_para_comecar))
+        configuracao_repository.definir(session, CHAVE_MULTA, str(multa_percentual))
+        configuracao_repository.definir(session, CHAVE_ACRESCIMO, str(acrescimo_percentual))
         configuracao_repository.definir(session, CHAVE_ATIVO, "1" if ativo else "0")
         if ativo and not estava_ativo:
             configuracao_repository.definir(session, CHAVE_LIGADO_EM, date.today().isoformat())
@@ -123,14 +150,15 @@ def data_de_inicio(compra: Compra) -> date:
 
 def fator(inicio: date, ate: date, configuracao: ConfiguracaoJuros) -> Decimal:
     """Quanto se deve por real de compra em ``ate`` (1 = sem juros)."""
-    if not configuracao.ativo or configuracao.ligado_em is None:
+    if not configuracao.ativo:
         return Decimal("1")
-    inicio = max(inicio, configuracao.ligado_em)
     atraso = (ate - inicio).days
     if atraso < configuracao.dias_para_comecar:
         return Decimal("1")
     acrescimos = (atraso - configuracao.dias_para_comecar) // DIAS_ENTRE_ACRESCIMOS
-    return (1 + MULTA) * (1 + ACRESCIMO_PERIODICO) ** acrescimos
+    multa = configuracao.multa_percentual / 100
+    acrescimo = configuracao.acrescimo_percentual / 100
+    return (1 + multa) * (1 + acrescimo) ** acrescimos
 
 
 def juros(valor: Decimal, inicio: date, ate: date, configuracao: ConfiguracaoJuros) -> Decimal:

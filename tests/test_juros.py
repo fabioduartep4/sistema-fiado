@@ -49,11 +49,27 @@ def test_prazo_configuravel() -> None:
     assert _juros_com_atraso(30, trinta) == Decimal("5.00")
 
 
-def test_compra_antiga_conta_o_prazo_a_partir_do_dia_em_que_ligou() -> None:
-    ligado_ha_10_dias = ConfiguracaoJuros(ativo=True, dias_para_comecar=45, ligado_em=HOJE - timedelta(days=10))
-    assert fator(HOJE - timedelta(days=300), HOJE, ligado_ha_10_dias) == Decimal("1")
-    ligado_ha_45_dias = ConfiguracaoJuros(ativo=True, dias_para_comecar=45, ligado_em=HOJE - timedelta(days=45))
-    assert _juros_com_atraso(300, ligado_ha_45_dias) == Decimal("5.00")
+def test_ligado_hoje_ja_cobra_desde_a_data_da_compra() -> None:
+    ligado_hoje = ConfiguracaoJuros(ativo=True, dias_para_comecar=45, ligado_em=HOJE)
+    assert _juros_com_atraso(52, ligado_hoje) == Decimal("6.05")
+
+
+def test_porcentagens_alteraveis() -> None:
+    configuracao = ConfiguracaoJuros(
+        ativo=True, dias_para_comecar=45, ligado_em=None,
+        multa_percentual=Decimal("10"), acrescimo_percentual=Decimal("2"),
+    )
+    assert _juros_com_atraso(45, configuracao) == Decimal("10.00")
+    assert _juros_com_atraso(52, configuracao) == Decimal("12.20")  # 110,00 + 2%
+    assert fator(HOJE - timedelta(days=44), HOJE, configuracao) == Decimal("1")
+
+
+def test_porcentagem_zero_nao_cobra() -> None:
+    sem_taxas = ConfiguracaoJuros(
+        ativo=True, dias_para_comecar=45, ligado_em=None,
+        multa_percentual=Decimal("0"), acrescimo_percentual=Decimal("0"),
+    )
+    assert _juros_com_atraso(200, sem_taxas) == Decimal("0")
 
 
 # ---------------------------------------------------------------- integração
@@ -66,11 +82,16 @@ def juros_ligados():
     from app.repositories import configuracao_repository
     from app.services import juros_service
 
-    chaves = (juros_service.CHAVE_ATIVO, juros_service.CHAVE_DIAS_PARA_COMECAR, juros_service.CHAVE_LIGADO_EM)
+    chaves = (
+        juros_service.CHAVE_ATIVO, juros_service.CHAVE_DIAS_PARA_COMECAR, juros_service.CHAVE_LIGADO_EM,
+        juros_service.CHAVE_MULTA, juros_service.CHAVE_ACRESCIMO,
+    )
     with session_scope() as session:
         antes = {c: getattr(configuracao_repository.buscar_por_chave(session, c), "valor", None) for c in chaves}
         configuracao_repository.definir(session, juros_service.CHAVE_ATIVO, "1")
         configuracao_repository.definir(session, juros_service.CHAVE_DIAS_PARA_COMECAR, "45")
+        configuracao_repository.definir(session, juros_service.CHAVE_MULTA, "5")
+        configuracao_repository.definir(session, juros_service.CHAVE_ACRESCIMO, "1")
         configuracao_repository.definir(
             session, juros_service.CHAVE_LIGADO_EM, (date.today() - timedelta(days=365)).isoformat()
         )
@@ -178,9 +199,21 @@ def test_funcionario_nao_dispensa_juros(usuario_admin_teste, cliente_com_compra_
 
 
 @pytest.mark.integration
-def test_ligar_os_juros_nao_cobra_as_dividas_antigas_no_mesmo_dia(usuario_admin_teste, cliente_com_compra_atrasada) -> None:
+def test_ligar_os_juros_cobra_as_dividas_antigas_na_hora(usuario_admin_teste, cliente_com_compra_atrasada) -> None:
     from app.services import cliente_service, juros_service
 
     juros_service.definir_configuracao(usuario_admin_teste, False, 45)
-    juros_service.definir_configuracao(usuario_admin_teste, True, 45)  # liga hoje
     assert cliente_service.obter_ficha(cliente_com_compra_atrasada.id).total_juros == Decimal("0")
+    juros_service.definir_configuracao(usuario_admin_teste, True, 45)  # liga hoje
+    assert cliente_service.obter_ficha(cliente_com_compra_atrasada.id).total_juros == Decimal("7.11")
+
+
+@pytest.mark.integration
+def test_porcentagens_salvas_valem_na_ficha(usuario_admin_teste, cliente_com_compra_atrasada) -> None:
+    from app.services import cliente_service, juros_service
+
+    juros_service.definir_configuracao(usuario_admin_teste, True, 45, Decimal("10"), Decimal("2"))
+    # 60 dias: 100 x 1,10 x 1,02^2 = 114,44
+    assert cliente_service.obter_ficha(cliente_com_compra_atrasada.id).total_juros == Decimal("14.44")
+    with pytest.raises(ValueError):
+        juros_service.definir_configuracao(usuario_admin_teste, True, 45, Decimal("150"), Decimal("1"))

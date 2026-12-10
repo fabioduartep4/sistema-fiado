@@ -56,13 +56,14 @@ O botão **+ Novo Lançamento**, no topo de todas as telas, abre direto
   crédito aparece em verde na ficha e na lista de Clientes.
 - **Juros por atraso** (liga e desliga em Configurações > Juros por atraso;
   começa desligado): por compra, a partir da data dela. Ao completar o
-  prazo (padrão **45 dias**, alterável): multa de **5%**; a cada **7 dias**
-  depois, mais **1%** sobre o valor já com juros. Aparecem escritos como
-  "juros por atraso" na ficha, no extrato, no recebimento e no lembrete. Um
-  pagamento parcial abate a compra e os juros na mesma proporção, e o
-  "Resto" continua contando da data original. Ao receber, o Administrador
-  pode **dispensar os juros**. Ao ligar, nenhuma conta ganha juros no mesmo
-  dia: compras de antes contam o prazo a partir da data em que foi ligado.
+  prazo (padrão **45 dias**): multa (padrão **5%**); a cada **7 dias**
+  depois, mais um acréscimo (padrão **1%**) sobre o valor já com juros. O
+  prazo e as duas porcentagens são alterados na mesma tela. Ao ligar, os
+  juros já valem desde a data de cada compra (contas antigas entram com
+  juros na hora). Aparecem escritos como "juros por atraso" na ficha, no
+  extrato, no recebimento e no lembrete. Um pagamento parcial abate a
+  compra e os juros na mesma proporção, e o "Resto" continua contando da
+  data original. Ao receber, o Administrador pode **dispensar os juros**.
 - **Limite de fiado**: opcional, por cliente. Quem passa do limite aparece
   em destaque no Início e em Clientes.
 - **Atraso**: cliente com compra em aberto há mais de 30 dias (o número de
