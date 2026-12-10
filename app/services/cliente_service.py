@@ -10,6 +10,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from difflib import SequenceMatcher
 from typing import Optional
 
 from app.database.connection import session_scope
@@ -582,6 +583,78 @@ class GrupoDuplicados:
 def _exigir_administrador(usuario_logado: UsuarioAutenticado) -> None:
     if not usuario_logado.eh_administrador:
         raise PermissaoNegadaError("Apenas administradores podem mesclar clientes duplicados.")
+
+
+# Palavras que não ajudam a dizer se dois nomes são da mesma pessoa.
+_PALAVRAS_IGNORADAS_NOS_NOMES = {"de", "da", "do", "das", "dos", "e"}
+
+# A partir de quanto (0 a 1) um nome conta como "parecido".
+_SEMELHANCA_MINIMA = 0.8
+
+
+def _semelhanca_de_nomes(nome_a: str, nome_b: str) -> float:
+    """Quão parecidos são dois nomes já normalizados, de 0 (nada) a 1 (iguais).
+
+    Considera o melhor de dois critérios: o texto inteiro (pega erros de
+    digitação, como "Aparecida"/"Aparesida") e as palavras em comum (pega
+    nome incompleto ou em outra ordem, como "Jose Silva"/"Jose Carlos da
+    Silva"). Para as palavras, cada uma do nome menor é comparada com a mais
+    parecida do maior.
+    """
+    texto = SequenceMatcher(None, nome_a, nome_b).ratio()
+
+    palavras_a = [p for p in nome_a.split() if p not in _PALAVRAS_IGNORADAS_NOS_NOMES]
+    palavras_b = [p for p in nome_b.split() if p not in _PALAVRAS_IGNORADAS_NOS_NOMES]
+    if not palavras_a or not palavras_b:
+        return texto
+    menor, maior = sorted((palavras_a, palavras_b), key=len)
+    notas = [max(SequenceMatcher(None, p, q).ratio() for q in maior) for p in menor]
+    # Só vale pelas palavras se quase todas baterem: um "Maria" sozinho em
+    # comum não faz "Maria Jose" parecida com "Maria Aparecida".
+    palavras = sum(notas) / len(notas) if min(notas) >= 0.8 else 0.0
+    return max(texto, palavras)
+
+
+@tratar_erros
+def buscar_parecidos(nome: str, limite: int = 6) -> list[ClienteBusca]:
+    """Clientes ativos com nome principal ou apelido parecido com ``nome``.
+
+    Usada antes de criar um cliente novo pela importação de XML, para não
+    criar sem querer uma conta repetida: diferente de :func:`buscar_clientes`
+    (que procura o texto contido no nome), aceita erros de digitação,
+    palavras faltando e nomes em outra ordem.
+
+    Returns:
+        Até ``limite`` clientes, do mais parecido para o menos.
+        ``nome_alternativo_encontrado`` traz o apelido, quando foi por ele.
+    """
+    nome_normalizado = normalizar_texto(nome)
+    if not nome_normalizado:
+        return []
+
+    with session_scope() as session:
+        pontuados = []
+        for cliente in cliente_repository.listar_ativos_com_nomes_alternativos(session):
+            melhor = (_semelhanca_de_nomes(nome_normalizado, cliente.nome_principal_normalizado), None)
+            for alternativo in cliente.nomes_alternativos:
+                if alternativo.ativo:
+                    nota = _semelhanca_de_nomes(nome_normalizado, alternativo.nome_normalizado)
+                    if nota > melhor[0]:
+                        melhor = (nota, alternativo.nome)
+            if melhor[0] >= _SEMELHANCA_MINIMA:
+                pontuados.append((melhor[0], cliente, melhor[1]))
+
+        pontuados.sort(key=lambda item: (-item[0], item[1].nome_principal_normalizado))
+        return [
+            ClienteBusca(
+                id=str(cliente.id),
+                id_visivel=cliente.id_visivel,
+                nome_principal=cliente.nome_principal,
+                nome_alternativo_encontrado=alternativo,
+                confirmado=cliente.confirmado,
+            )
+            for _nota, cliente, alternativo in pontuados[:limite]
+        ]
 
 
 @tratar_erros

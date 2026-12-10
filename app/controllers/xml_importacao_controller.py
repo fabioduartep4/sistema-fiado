@@ -10,8 +10,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional
 
-from app.services import configuracao_service, xml_importacao_service
+from app.services import cliente_service, configuracao_service, xml_importacao_service
 from app.services.auth_service import UsuarioAutenticado
+from app.services.cliente_service import ClienteBusca
 from app.services.xml_importacao_service import (
     CandidatoImportacao,
     EscolhaImportacao,
@@ -36,6 +37,10 @@ class XmlImportacaoController:
     ) -> list[CandidatoImportacao]:
         """Lista os XMLs de venda a prazo pendentes de importação."""
         return xml_importacao_service.listar_candidatos_importacao(self.usuario_logado, progresso)
+
+    def buscar_parecidos(self, nome_cliente_xml: str) -> list[ClienteBusca]:
+        """Clientes já cadastrados com nome parecido com o do XML."""
+        return cliente_service.buscar_parecidos(nome_cliente_xml)
 
     def data_ultima_importacao(self) -> Optional[datetime]:
         """Quando foi importada a compra de XML mais recente (None se nunca houve)."""
