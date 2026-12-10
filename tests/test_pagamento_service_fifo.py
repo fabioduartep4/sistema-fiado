@@ -10,7 +10,7 @@ from decimal import Decimal
 
 import pytest
 
-from app.services import cliente_service, compra_service, pagamento_service
+from app.services import cliente_service, compra_service, pagamento_service, quitacao_service
 from app.utils.date_utils import obter_data_padrao
 
 pytestmark = pytest.mark.integration
@@ -61,15 +61,19 @@ def test_fifo_pagamento_exato_nao_gera_resto(usuario_admin_teste) -> None:
     cliente_service.excluir_cliente(usuario_admin_teste, cliente.id)
 
 
-def test_pagamento_maior_que_total_em_aberto_e_rejeitado(usuario_admin_teste) -> None:
+def test_pagamento_maior_que_total_em_aberto_vira_credito(usuario_admin_teste) -> None:
     cliente = cliente_service.cadastrar_cliente(
-        usuario_admin_teste, "Teste Automatizado FIFO Rejeicao", [], [], []
+        usuario_admin_teste, "Teste Automatizado FIFO Credito", [], [], []
     )
     hoje = obter_data_padrao()
     compra_service.registrar_compra(usuario_admin_teste, cliente.id, Decimal("10.00"), hoje, None)
 
-    with pytest.raises(ValueError):
-        pagamento_service.registrar_pagamento(usuario_admin_teste, cliente.id, Decimal("999.00"), hoje, None)
+    resultado = pagamento_service.registrar_pagamento(usuario_admin_teste, cliente.id, Decimal("25.00"), hoje, None)
+
+    assert resultado.valor_credito_gerado == Decimal("15.00")
+    ficha = cliente_service.obter_ficha(cliente.id)
+    assert ficha.total_em_aberto == Decimal("0")
+    assert quitacao_service.obter_credito(cliente.id) == Decimal("15.00")
 
     cliente_service.excluir_cliente(usuario_admin_teste, cliente.id)
 

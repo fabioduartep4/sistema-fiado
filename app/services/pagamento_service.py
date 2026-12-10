@@ -24,7 +24,7 @@ from typing import Optional
 from app.database.connection import session_scope
 from app.models.compra import StatusCompra
 from app.repositories import cliente_repository, compra_repository, pagamento_repository
-from app.services import historico_service
+from app.services import historico_service, quitacao_service
 from app.services.auth_service import UsuarioAutenticado
 from app.services.usuario_service import PermissaoNegadaError
 from app.utils.error_handler import tratar_erros
@@ -39,6 +39,7 @@ class PagamentoRegistrado:
     id: str
     valor_pago: Decimal
     valor_resto_gerado: Decimal
+    valor_credito_gerado: Decimal = Decimal("0")
 
 
 @tratar_erros
@@ -57,6 +58,10 @@ def registrar_pagamento(
     quita integralmente só as compras escolhidas, em qualquer ordem — o
     valor pago precisa ser exatamente a soma delas.
 
+    O que passar do total devido (ou o pagamento inteiro, se o cliente não
+    deve nada) vira **crédito**, usado automaticamente nas próximas compras
+    (ver ``app.services.quitacao_service``).
+
     Args:
         usuario_logado: Usuário autenticado que está recebendo o pagamento
             (vinculado automaticamente como "quem recebeu", conforme
@@ -70,12 +75,11 @@ def registrar_pagamento(
 
     Returns:
         Um :class:`PagamentoRegistrado`, com o valor da compra "Resto"
-        gerada (``Decimal("0")`` se o pagamento quitou tudo exatamente).
+        gerada e o do crédito gerado (``Decimal("0")`` quando não houve).
 
     Raises:
-        ValueError: Se o cliente não for encontrado/estiver inativo, se
-            não houver compras em aberto, se o valor pago não for maior
-            que zero, se o valor pago exceder o total em aberto, se alguma
+        ValueError: Se o cliente não for encontrado/estiver inativo, se o
+            valor pago não for maior que zero, se alguma
             compra escolhida não estiver em aberto para este cliente, se o
             valor pago for diferente da soma das compras escolhidas, ou se a
             data do pagamento for anterior à da compra em aberto mais
@@ -92,8 +96,6 @@ def registrar_pagamento(
 
         cliente_repository.travar_conta(session, cliente.id)
         compras_abertas = compra_repository.listar_em_aberto_por_cliente(session, cliente.id)
-        if not compras_abertas:
-            raise ValueError("Este cliente não possui contas em aberto.")
 
         if compra_ids:
             escolhidas = set(compra_ids)
@@ -111,19 +113,12 @@ def registrar_pagamento(
             # A partir daqui o laço abaixo quita cada uma por inteiro, sem Resto.
             compras_abertas = selecionadas
 
-        compra_mais_antiga = compras_abertas[0]
-        if data_pagamento < compra_mais_antiga.data:
+        compra_mais_antiga = compras_abertas[0] if compras_abertas else None
+        if compra_mais_antiga is not None and data_pagamento < compra_mais_antiga.data:
             raise ValueError(
                 f"A data do pagamento ({data_pagamento.strftime('%d/%m/%Y')}) não pode ser "
                 f"anterior à data da compra em aberto mais antiga "
                 f"({compra_mais_antiga.data.strftime('%d/%m/%Y')})."
-            )
-
-        total_em_aberto = sum((compra.valor for compra in compras_abertas), Decimal("0"))
-        if valor_pago > total_em_aberto:
-            raise ValueError(
-                f"O valor pago ({formatar_reais(valor_pago)}) é maior que o total em aberto "
-                f"({formatar_reais(total_em_aberto)})."
             )
 
         pagamento = pagamento_repository.criar_pagamento(
@@ -135,33 +130,17 @@ def registrar_pagamento(
             observacoes=observacoes,
         )
 
-        saldo_do_pagamento = valor_pago
-        valor_resto_gerado = Decimal("0")
-
-        for compra in compras_abertas:
-            if saldo_do_pagamento <= 0:
-                break
-
-            if saldo_do_pagamento >= compra.valor:
-                # Quita a compra inteira e segue para a próxima (FIFO).
-                pagamento_repository.registrar_aplicacao(
-                    session, pagamento.id, compra.id, compra.valor
-                )
-                compra_repository.marcar_status(session, compra, StatusCompra.QUITADA)
-                saldo_do_pagamento -= compra.valor
-            else:
-                # O pagamento termina no meio desta compra: quita-a
-                # integralmente (aplicando o que restou do pagamento) e
-                # gera uma nova compra "Resto" com a diferença.
-                pagamento_repository.registrar_aplicacao(
-                    session, pagamento.id, compra.id, saldo_do_pagamento
-                )
-                compra_repository.marcar_status(session, compra, StatusCompra.QUITADA)
-                valor_resto_gerado = compra.valor - saldo_do_pagamento
-                compra_repository.criar_compra_resto(
-                    session, compra, valor_resto_gerado, data_pagamento
-                )
-                saldo_do_pagamento = Decimal("0")
+        # Quita da mais antiga para a mais nova; se o dinheiro acabar no meio
+        # de uma compra, o que falta vira uma compra "Resto" (com a data do
+        # pagamento). O que sobrar depois de quitar tudo fica como crédito.
+        sobra, valor_resto_gerado = quitacao_service.quitar_compras_em_ordem(
+            session,
+            pagamento.id,
+            compras_abertas,
+            valor_pago,
+            data_do_resto=lambda _compra: data_pagamento,
+        )
+        pagamento.valor_credito_gerado = sobra
 
         historico_service.registrar_historico(
             session,
@@ -176,6 +155,7 @@ def registrar_pagamento(
             id=str(pagamento.id),
             valor_pago=pagamento.valor_pago,
             valor_resto_gerado=valor_resto_gerado,
+            valor_credito_gerado=sobra,
         )
 
 
@@ -211,6 +191,7 @@ class PagamentoResumo:
     observacoes: Optional[str]
     ativo: bool
     compras_quitadas: list[CompraQuitadaResumo]
+    valor_credito_gerado: Decimal = Decimal("0")
 
     @property
     def valor_resto_gerado(self) -> Decimal:
@@ -252,6 +233,7 @@ def listar_pagamentos_por_cliente(cliente_id: str) -> list[PagamentoResumo]:
                 recebido_por_nome=p.recebido_por.nome,
                 observacoes=p.observacoes,
                 ativo=p.ativo,
+                valor_credito_gerado=p.valor_credito_gerado,
                 compras_quitadas=[
                     CompraQuitadaResumo(
                         compra_id=str(aplicacao.compra.id),
@@ -301,9 +283,9 @@ def estornar_pagamento(usuario_logado: UsuarioAutenticado, pagamento_id: str) ->
         if not pagamento.ativo:
             raise ValueError("Pagamento não encontrado ou já estornado.")
 
+        # Sem aplicações = pagamento que virou todo crédito (e o crédito não
+        # foi usado ainda): estornar só desfaz o pagamento.
         aplicacoes = pagamento_repository.listar_aplicacoes(session, pagamento.id)
-        if not aplicacoes:
-            raise ValueError("Este pagamento não possui aplicações registradas.")
 
         # 1ª passada: valida se é seguro estornar, sem alterar nada ainda.
         restos_para_inativar = []
@@ -328,6 +310,9 @@ def estornar_pagamento(usuario_logado: UsuarioAutenticado, pagamento_id: str) ->
             compra_repository.definir_ativo(session, resto, False)
 
         pagamento_repository.definir_ativo(session, pagamento, False)
+        # Compras que voltaram a ficar em aberto usam o crédito que o cliente
+        # ainda tiver de outros pagamentos.
+        quitacao_service.aplicar_credito(session, pagamento.cliente_id)
 
         historico_service.registrar_historico(
             session,

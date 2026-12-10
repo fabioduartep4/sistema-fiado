@@ -35,7 +35,7 @@ from app.repositories import (
     historico_repository,
     xml_indexado_repository,
 )
-from app.services import cliente_service, configuracao_service, historico_service
+from app.services import cliente_service, configuracao_service, historico_service, quitacao_service
 from app.services.auth_service import UsuarioAutenticado
 from app.services.cliente_service import ClienteBusca
 from app.utils import nfe_parser
@@ -303,6 +303,9 @@ def importar_xmls(
                     f"valor={nota.valor_fiado}, data={nota.data_emissao}, chave_nfe={nota.chave}"
                 ),
             )
+
+            # Se o cliente tinha crédito, ele já abate esta compra.
+            quitacao_service.aplicar_credito(session, cliente.id)
 
             resultados.append(
                 ResultadoImportacao(

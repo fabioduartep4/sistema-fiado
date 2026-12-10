@@ -15,7 +15,7 @@ from typing import Optional
 
 from app.database.connection import session_scope
 from app.repositories import cliente_repository, compra_repository, pagamento_repository
-from app.services import historico_service
+from app.services import historico_service, quitacao_service
 from app.services.auth_service import UsuarioAutenticado
 from app.services.usuario_service import PermissaoNegadaError
 from app.utils.error_handler import tratar_erros
@@ -175,6 +175,8 @@ class ClienteFicha:
     total_em_aberto: Decimal
     confirmado: bool
     limite_fiado: Optional[Decimal]
+    # Pago a mais e ainda não usado (abate sozinho as próximas compras).
+    credito: Decimal = Decimal("0")
 
 
 # A partir de quantos dígitos um número digitado também é procurado nos
@@ -318,6 +320,7 @@ class ClienteStatusResumo:
     atrasado: bool
     excedido: bool
     confirmado: bool
+    credito: Decimal = Decimal("0")
 
 
 @tratar_erros
@@ -360,6 +363,7 @@ def listar_clientes_com_status(
         codigo, digitos_telefone = _codigo_e_telefone_do_termo(termo)
         clientes = cliente_repository.listar_ativos(session, termo_normalizado, codigo, digitos_telefone)
         saldos_por_cliente = compra_repository.listar_saldos_e_atrasos(session, data_limite)
+        creditos = pagamento_repository.somar_creditos_por_cliente(session)
 
         resultado = []
         for cliente in clientes:
@@ -378,6 +382,7 @@ def listar_clientes_com_status(
                     atrasado=saldo_atrasado > 0,
                     excedido=cliente.limite_fiado is not None and saldo_total > cliente.limite_fiado,
                     confirmado=cliente.confirmado,
+                    credito=creditos.get(cliente.id, Decimal("0")),
                 )
             )
         return resultado
@@ -415,6 +420,7 @@ def _montar_ficha(cliente_id_str: str, session) -> ClienteFicha:  # type: ignore
         total_em_aberto=total_em_aberto,
         confirmado=cliente.confirmado,
         limite_fiado=cliente.limite_fiado,
+        credito=quitacao_service.credito_do_cliente(session, cliente.id),
     )
 
 
@@ -753,3 +759,7 @@ def mesclar_clientes(
                 valor_antigo=f"nome_principal={duplicado.nome_principal}",
                 valor_novo=f"mesclado_em={principal.id}",
             )
+
+        # Crédito de uma conta e dívida da outra se encontram: o crédito já
+        # abate as compras em aberto do cliente mesclado.
+        quitacao_service.aplicar_credito(session, principal.id)

@@ -42,6 +42,11 @@ class PagamentoCompra(Base, ColunasComunsMixin):
         UUID(as_uuid=True), ForeignKey("compras.id"), nullable=False, index=True
     )
     valor_aplicado: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    # Parte do que foi pago nesta compra que era juros por atraso (fora do
+    # valor_aplicado, que é só a parte da compra).
+    valor_juros: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), default=Decimal("0"), server_default="0", nullable=False
+    )
 
     pagamento: Mapped["Pagamento"] = relationship(back_populates="aplicacoes")
     compra: Mapped["Compra"] = relationship(back_populates="aplicacoes_pagamento")

@@ -216,6 +216,7 @@ class HistoricoClienteDialog(QDialog):
             observacoes=pagamento.observacoes,
             valor_resto_gerado=pagamento.valor_resto_gerado,
             segunda_via=True,
+            valor_credito_gerado=pagamento.valor_credito_gerado,
         )
         exibir_pre_visualizacao_impressao(self, "Comprovante de Pagamento (2ª via)", html)
 

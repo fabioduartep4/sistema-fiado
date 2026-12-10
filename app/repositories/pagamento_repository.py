@@ -13,7 +13,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.models.pagamento import Pagamento
@@ -58,6 +58,7 @@ def registrar_aplicacao(
     pagamento_id: uuid.UUID,
     compra_id: uuid.UUID,
     valor_aplicado: Decimal,
+    valor_juros: Decimal = Decimal("0"),
 ) -> PagamentoCompra:
     """Registra quanto de um pagamento foi aplicado em uma compra específica.
 
@@ -65,13 +66,17 @@ def registrar_aplicacao(
         session: Sessão SQLAlchemy ativa.
         pagamento_id: UUID do pagamento de origem.
         compra_id: UUID da compra que recebeu a aplicação.
-        valor_aplicado: Valor aplicado nessa compra.
+        valor_aplicado: Valor aplicado nessa compra (só a parte da compra).
+        valor_juros: Juros por atraso pagos junto, fora do ``valor_aplicado``.
 
     Returns:
         A :class:`PagamentoCompra` recém-criada.
     """
     aplicacao = PagamentoCompra(
-        pagamento_id=pagamento_id, compra_id=compra_id, valor_aplicado=valor_aplicado
+        pagamento_id=pagamento_id,
+        compra_id=compra_id,
+        valor_aplicado=valor_aplicado,
+        valor_juros=valor_juros,
     )
     session.add(aplicacao)
     session.flush()
@@ -155,3 +160,37 @@ def reatribuir_cliente(session: Session, cliente_origem_id: uuid.UUID, cliente_d
     for pagamento in session.execute(stmt).scalars().all():
         pagamento.cliente_id = cliente_destino_id
     session.flush()
+
+
+def _total_aplicado():  # type: ignore[no-untyped-def]
+    """Quanto de cada pagamento já foi usado em compras (compra + juros)."""
+    return (
+        select(func.coalesce(func.sum(PagamentoCompra.valor_aplicado + PagamentoCompra.valor_juros), 0))
+        .where(PagamentoCompra.pagamento_id == Pagamento.id, PagamentoCompra.ativo.is_(True))
+        .scalar_subquery()
+    )
+
+
+def listar_com_credito(session: Session, cliente_id: uuid.UUID) -> list[tuple[Pagamento, Decimal]]:
+    """Pagamentos ativos do cliente com dinheiro ainda não usado em compra
+    nenhuma (o crédito), do mais antigo para o mais novo, com quanto sobra
+    em cada um."""
+    sobra = (Pagamento.valor_pago - _total_aplicado()).label("sobra")
+    stmt = (
+        select(Pagamento, sobra)
+        .where(Pagamento.cliente_id == cliente_id, Pagamento.ativo.is_(True))
+        .order_by(Pagamento.data_pagamento, Pagamento.criado_em)
+    )
+    return [(pagamento, Decimal(valor)) for pagamento, valor in session.execute(stmt).all() if valor > 0]
+
+
+def somar_creditos_por_cliente(session: Session) -> dict[uuid.UUID, Decimal]:
+    """Crédito de cada cliente que tem algum (``cliente_id -> valor``)."""
+    sobra = Pagamento.valor_pago - _total_aplicado()
+    stmt = (
+        select(Pagamento.cliente_id, func.sum(sobra))
+        .where(Pagamento.ativo.is_(True))
+        .group_by(Pagamento.cliente_id)
+    )
+    return {cliente_id: Decimal(total) for cliente_id, total in session.execute(stmt).all() if total > 0}
+

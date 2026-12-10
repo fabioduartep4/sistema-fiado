@@ -18,6 +18,7 @@ aparece ao abrir a ficha do cliente.
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QButtonGroup,
     QDialog,
@@ -34,6 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.config.logging_config import logger
+from app.config.tema import cores_do_tema_aplicado
 from app.controllers.cliente_controller import ClienteController
 from app.services.auth_service import UsuarioAutenticado
 from app.services.cliente_service import ClienteStatusResumo
@@ -184,7 +186,13 @@ class ClientesView(QWidget):
                 nome += " (pendente de confirmação)"
             self._tabela.setItem(linha, 0, QTableWidgetItem(nome))
             self._tabela.setItem(linha, 1, QTableWidgetItem(cliente.telefone or "-"))
-            self._tabela.setItem(linha, 2, item_valor(formatar_reais(cliente.saldo)))
+            if cliente.credito > 0:
+                # Pagou a mais: mostra o crédito, em verde, no lugar do saldo.
+                item_saldo = item_valor(f"Crédito {formatar_reais(cliente.credito)}")
+                item_saldo.setForeground(QColor(cores_do_tema_aplicado()["sucesso"]))
+            else:
+                item_saldo = item_valor(formatar_reais(cliente.saldo))
+            self._tabela.setItem(linha, 2, item_saldo)
             texto_limite = f"{formatar_reais(cliente.limite_fiado)}" if cliente.limite_fiado is not None else "-"
             self._tabela.setItem(linha, 3, item_valor(texto_limite))
             item_status = QTableWidgetItem(self._texto_status(cliente))
@@ -242,6 +250,8 @@ class ClientesView(QWidget):
             return "⚠ Excedido"
         if cliente.saldo > 0:
             return "Normal"
+        if cliente.credito > 0:
+            return "Crédito"
         return "-"
 
     def _abrir_ficha_da_linha(self, linha: int, _coluna: int) -> None:

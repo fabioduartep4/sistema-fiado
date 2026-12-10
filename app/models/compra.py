@@ -78,6 +78,10 @@ class Compra(Base, ColunasComunsMixin):
         UUID(as_uuid=True), ForeignKey("compras.id"), nullable=True, index=True
     )
     descricao: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # De quando contam os juros por atraso de uma compra "Resto": a data da
+    # compra original (pagar uma parte não reinicia o prazo). Vazio = a
+    # própria ``data``.
+    data_inicio_juros: Mapped[Optional[date_]] = mapped_column(Date, nullable=True)
 
     # Reservado para futura integração com NF-e/NFC-e (não usado ainda).
     origem_nfe_xml: Mapped[Optional[str]] = mapped_column(String, nullable=True)

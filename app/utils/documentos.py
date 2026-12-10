@@ -39,6 +39,7 @@ def montar_html_recibo_pagamento(
     observacoes: Optional[str],
     valor_resto_gerado: Decimal,
     segunda_via: bool = False,
+    valor_credito_gerado: Decimal = Decimal("0"),
 ) -> str:
     """Monta o HTML do comprovante de um pagamento.
 
@@ -52,6 +53,8 @@ def montar_html_recibo_pagamento(
             (``Decimal("0")`` quando o pagamento quitou tudo exatamente).
         segunda_via: Marca o comprovante como "2ª VIA" (reimpressão pelo
             histórico), para não ser confundido com um pagamento novo.
+        valor_credito_gerado: Quanto passou do que o cliente devia e ficou
+            como crédito (zero se nada).
 
     Returns:
         HTML pronto para impressão/pré-visualização (80mm).
@@ -61,6 +64,11 @@ def montar_html_recibo_pagamento(
         linha_resto = (
             f"<p>Pagamento parcial: gerada uma nova conta (\"Resto\") de "
             f"<strong>{formatar_reais(valor_resto_gerado)}</strong>.</p>"
+        )
+    if valor_credito_gerado > 0:
+        linha_resto += (
+            f"<p>Pago a mais: <strong>{formatar_reais(valor_credito_gerado)}</strong> ficou como "
+            "crédito do cliente (abate as próximas compras).</p>"
         )
     linha_obs = f"<p>Obs: {escape(observacoes)}</p>" if observacoes else ""
     linha_segunda_via = (
@@ -98,6 +106,7 @@ def montar_html_extrato_cliente(
     telefones: Sequence[str],
     compras: Sequence[CompraResumo],
     total_em_aberto: Decimal,
+    credito: Decimal = Decimal("0"),
 ) -> str:
     """Monta o HTML do extrato do cliente: só o que ele deve hoje.
 
@@ -106,6 +115,7 @@ def montar_html_extrato_cliente(
         telefones: Telefones de contato cadastrados.
         compras: Compras em aberto, uma linha cada (data, hora e valor).
         total_em_aberto: Total devido.
+        credito: Crédito do cliente (pago a mais), se houver.
 
     Returns:
         HTML pronto para impressão/pré-visualização (80mm).
@@ -127,5 +137,6 @@ def montar_html_extrato_cliente(
       {linhas_compras}
       <h3>TOTAL</h3>
       <p><strong>{formatar_reais(total_em_aberto)}</strong></p>
+      {f"<h3>CRÉDITO</h3><p><strong>{formatar_reais(credito)}</strong></p>" if credito > 0 else ""}
     </body></html>
     """

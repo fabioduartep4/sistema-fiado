@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.config.logging_config import logger
+from app.config.tema import cores_do_tema_aplicado
 from app.controllers.cliente_controller import ClienteController
 from app.controllers.pagamento_controller import PagamentoController
 from app.controllers.xml_importacao_controller import XmlImportacaoController
@@ -101,6 +102,7 @@ class FichaClienteView(QDialog):
         layout_card = QVBoxLayout(self._card_saldo)
         label_card_titulo = QLabel("SALDO EM ABERTO")
         label_card_titulo.setProperty("papel", "secundario")
+        self._label_card_titulo = label_card_titulo
         self._label_saldo_valor = QLabel()
         self._label_saldo_valor.setStyleSheet("font-size: 24px; font-weight: 700;")
         self._label_limite_disponivel = QLabel()
@@ -225,6 +227,13 @@ class FichaClienteView(QDialog):
 
         excedido = ficha.limite_fiado is not None and ficha.total_em_aberto > ficha.limite_fiado
         self._label_saldo_valor.setText(f"{formatar_reais(ficha.total_em_aberto)}")
+        # Com crédito (pagou a mais), o cartão mostra o crédito, em verde.
+        tem_credito = ficha.credito > 0
+        self._label_card_titulo.setText("CRÉDITO DO CLIENTE" if tem_credito else "SALDO EM ABERTO")
+        if tem_credito:
+            self._label_saldo_valor.setText(formatar_reais(ficha.credito))
+        cor = f" color: {cores_do_tema_aplicado()['sucesso']};" if tem_credito else ""
+        self._label_saldo_valor.setStyleSheet("font-size: 24px; font-weight: 700;" + cor)
         if ficha.limite_fiado is not None:
             disponivel = ficha.limite_fiado - ficha.total_em_aberto
             texto_limite = f"Limite: {formatar_reais(ficha.limite_fiado)}  •  Disponível: {formatar_reais(disponivel)}"
@@ -232,6 +241,8 @@ class FichaClienteView(QDialog):
                 texto_limite += "  ⚠ Acima do limite"
         else:
             texto_limite = "Sem limite de fiado definido"
+        if tem_credito:
+            texto_limite = "Pago a mais. Abate sozinho as próximas compras."
         self._label_limite_disponivel.setText(texto_limite)
 
         self._botao_lembrete.setVisible(ficha.total_em_aberto > 0)
@@ -326,6 +337,7 @@ class FichaClienteView(QDialog):
             telefones=self._ficha.telefones,
             compras=self._compras_em_aberto(),
             total_em_aberto=self._ficha.total_em_aberto,
+            credito=self._ficha.credito,
         )
         exibir_pre_visualizacao_impressao(self, f"Extrato — {self._ficha.nome_principal}", html)
 
