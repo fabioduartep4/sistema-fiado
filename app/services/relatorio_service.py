@@ -27,6 +27,7 @@ from openpyxl.utils import get_column_letter
 from sqlalchemy.orm import Session
 
 from app.database.connection import session_scope
+from app.models.compra import Compra
 from app.models.usuario import PerfilUsuario
 from app.repositories import (
     cliente_repository,
@@ -236,6 +237,22 @@ def _descrever_acao(
             return f'Reativou o usuário "{nome}".'
         if acao == "exclusao_logica":
             return f'Inativou o usuário "{nome}".'
+
+    if entidade == "Compra" and acao == "criacao":
+        valor_texto = _extrair_campo(valor_novo, "valor")
+        valor = formatar_reais(Decimal(valor_texto)) if valor_texto else "R$ ?"
+        compra = session.get(Compra, entidade_id)
+        cliente = cliente_repository.buscar_por_id(session, compra.cliente_id) if compra else None
+        nome = cliente.nome_principal if cliente else "?"
+        return f'Lançou uma compra de {valor} para o cliente "{nome}".'
+
+    if entidade == "Pagamento" and acao == "criacao":
+        valor_texto = _extrair_campo(valor_novo, "valor_pago")
+        valor = formatar_reais(Decimal(valor_texto)) if valor_texto else "R$ ?"
+        pagamento = pagamento_repository.buscar_por_id(session, entidade_id)
+        cliente = cliente_repository.buscar_por_id(session, pagamento.cliente_id) if pagamento else None
+        nome = cliente.nome_principal if cliente else "?"
+        return f'Recebeu {valor} do cliente "{nome}".'
 
     if entidade == "Pagamento" and acao == "estorno":
         valor_texto = _extrair_campo(valor_antigo, "valor_pago")
