@@ -20,6 +20,7 @@ from __future__ import annotations
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -255,7 +256,10 @@ class ClientesView(QWidget):
     def abrir_novo_cliente(self) -> None:
         """Abre o diálogo de cadastro de cliente (botão "+ Novo Cliente" ou Ctrl+N)."""
         dialogo = CadastrarClienteDialog(self._usuario_logado, self)
-        dialogo.exec()
+        if dialogo.exec() == QDialog.DialogCode.Accepted and dialogo.cliente_id:
+            # Já abre a ficha do cliente novo, pronta para a primeira compra (F2).
+            self._carregar()
+            FichaClienteView(self._usuario_logado, dialogo.cliente_id, self).exec()
         self._carregar()
 
     def eventFilter(self, objeto, evento) -> bool:  # noqa: N802 (nome exigido pelo Qt)

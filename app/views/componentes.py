@@ -10,21 +10,25 @@ ver ``app.views.clientes_view``).
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QDateEdit,
+    QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
     QPushButton,
     QTextEdit,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
+from app.config.tema import cores_do_tema_aplicado
 from app.controllers.cliente_controller import ClienteController
 from app.services.cliente_service import ClienteBusca
 from app.utils.icons import icone
@@ -38,79 +42,173 @@ TAMANHO_DIALOGO_LANCAMENTO = (520, 720)
 TAMANHO_MINIMO_DIALOGO_LANCAMENTO = (440, 720)
 
 
-class ListaDinamicaWidget(QWidget):
-    """Campo de formulário para uma lista de textos, com adicionar/remover.
+class _FluxoLayout(QLayout):
+    """Layout que põe os widgets lado a lado e quebra a linha quando acaba
+    o espaço (como palavras num texto). Usado nas etiquetas de
+    :class:`ListaDinamicaWidget`."""
 
-    Usado sempre que um cadastro tem um campo opcional que pode ter zero
-    ou várias ocorrências (ex.: nomes alternativos de um cliente).
+    def __init__(self, parent: QWidget | None = None, espaco: int = 6) -> None:
+        super().__init__(parent)
+        self._itens: list = []
+        self._espaco = espaco
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item) -> None:  # noqa: N802 (nome exigido pelo Qt)
+        self._itens.append(item)
+
+    def count(self) -> int:
+        return len(self._itens)
+
+    def itemAt(self, indice: int):  # noqa: N802
+        return self._itens[indice] if 0 <= indice < len(self._itens) else None
+
+    def takeAt(self, indice: int):  # noqa: N802
+        return self._itens.pop(indice) if 0 <= indice < len(self._itens) else None
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return True
+
+    def heightForWidth(self, largura: int) -> int:  # noqa: N802
+        return self._arrumar(QRect(0, 0, largura, 0), so_medir=True)
+
+    def setGeometry(self, retangulo: QRect) -> None:  # noqa: N802
+        super().setGeometry(retangulo)
+        self._arrumar(retangulo, so_medir=False)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:  # noqa: N802
+        tamanho = QSize()
+        for item in self._itens:
+            tamanho = tamanho.expandedTo(item.minimumSize())
+        return tamanho
+
+    def _arrumar(self, retangulo: QRect, so_medir: bool) -> int:
+        x, y, altura_linha = retangulo.x(), retangulo.y(), 0
+        for item in self._itens:
+            tamanho = item.sizeHint()
+            if x + tamanho.width() > retangulo.right() and altura_linha > 0:
+                x, y, altura_linha = retangulo.x(), y + altura_linha + self._espaco, 0
+            if not so_medir:
+                item.setGeometry(QRect(QPoint(x, y), tamanho))
+            x += tamanho.width() + self._espaco
+            altura_linha = max(altura_linha, tamanho.height())
+        return y + altura_linha - retangulo.y()
+
+
+class _Etiqueta(QFrame):
+    """Um item de :class:`ListaDinamicaWidget`: o texto e um "×" para remover."""
+
+    remover = Signal(object)
+
+    def __init__(self, texto: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.texto = texto
+        cores = cores_do_tema_aplicado()
+        self.setStyleSheet(
+            f"QFrame {{ background: {cores['fundo_hover']}; border: 1px solid {cores['destaque']};"
+            " border-radius: 12px; }"
+            f"QLabel {{ color: {cores['destaque']}; background: transparent; border: none; }}"
+            f"QToolButton {{ color: {cores['destaque']}; background: transparent; border: none;"
+            " font-weight: 700; padding: 0 4px; }"
+        )
+        # Altura fixa: com menos que o dobro do arredondamento, o Qt desenha
+        # os cantos retos.
+        self.setFixedHeight(28)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(10, 2, 4, 2)
+        layout.setSpacing(2)
+        layout.addWidget(QLabel(texto))
+        botao_remover = QToolButton()
+        botao_remover.setText("×")
+        botao_remover.setToolTip(f"Remover {texto}")
+        botao_remover.setCursor(Qt.CursorShape.PointingHandCursor)
+        botao_remover.clicked.connect(lambda: self.remover.emit(self))
+        layout.addWidget(botao_remover)
+
+
+class ListaDinamicaWidget(QWidget):
+    """Campo de formulário para uma lista de textos (telefones, apelidos...).
+
+    Digita no campo e Enter (ou "Adicionar") vira uma etiqueta embaixo; o
+    "×" de cada etiqueta remove. Sem itens, não ocupa espaço com uma lista
+    vazia.
     """
 
-    def __init__(self, rotulo: str, placeholder: str, parent: QWidget | None = None) -> None:
+    def __init__(self, rotulo: str, placeholder: str, dica: str = "", parent: QWidget | None = None) -> None:
         super().__init__(parent)
+
+        titulo = QLabel(f"<b>{rotulo}</b>" + (f"  {dica}" if dica else ""))
+        titulo.setWordWrap(True)
 
         self._campo_novo_item = QLineEdit()
         self._campo_novo_item.setPlaceholderText(placeholder)
-        self._campo_novo_item.setMinimumHeight(34)
+        self._campo_novo_item.setMinimumHeight(36)
         self._campo_novo_item.returnPressed.connect(self._adicionar_item)
 
         botao_adicionar = QPushButton("Adicionar")
         botao_adicionar.setIcon(icone("PLUS"))
-        botao_adicionar.setMinimumHeight(34)
+        botao_adicionar.setMinimumHeight(36)
         botao_adicionar.clicked.connect(self._adicionar_item)
 
-        botao_remover = QPushButton("Remover selecionado")
-        botao_remover.setIcon(icone("TRASH"))
-        botao_remover.setMinimumHeight(30)
-        botao_remover.clicked.connect(self._remover_item_selecionado)
-
-        self._lista = QListWidget()
-        self._lista.setMaximumHeight(110)
+        self._area_etiquetas = QWidget()
+        self._fluxo = _FluxoLayout(self._area_etiquetas)
+        self._area_etiquetas.hide()
 
         layout_entrada = QHBoxLayout()
-        layout_entrada.addWidget(self._campo_novo_item)
+        layout_entrada.addWidget(self._campo_novo_item, 1)
         layout_entrada.addWidget(botao_adicionar)
 
-        layout = QVBoxLayout()
-        layout.addWidget(QLabel(rotulo))
-        layout.addLayout(layout_entrada)
-        layout.addWidget(self._lista)
-        layout.addWidget(botao_remover)
+        layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        self.setLayout(layout)
+        layout.setSpacing(6)
+        layout.addWidget(titulo)
+        layout.addLayout(layout_entrada)
+        layout.addWidget(self._area_etiquetas)
+
+    def _etiquetas(self) -> list[_Etiqueta]:
+        return [self._fluxo.itemAt(i).widget() for i in range(self._fluxo.count())]
+
+    def _incluir(self, texto: str) -> None:
+        etiqueta = _Etiqueta(texto)
+        etiqueta.remover.connect(self._remover)
+        self._fluxo.addWidget(etiqueta)
+        self._area_etiquetas.show()
+
+    def _remover(self, etiqueta: _Etiqueta) -> None:
+        self._fluxo.removeWidget(etiqueta)
+        etiqueta.hide()
+        etiqueta.deleteLater()
+        self._area_etiquetas.setVisible(self._fluxo.count() > 0)
 
     def _adicionar_item(self) -> None:
         texto = self._campo_novo_item.text().strip()
         if texto:
-            self._lista.addItem(texto)
+            self._incluir(texto)
             self._campo_novo_item.clear()
         self._campo_novo_item.setFocus()
 
-    def _remover_item_selecionado(self) -> None:
-        linha = self._lista.currentRow()
-        if linha >= 0:
-            self._lista.takeItem(linha)
-
     def itens(self) -> list[str]:
-        """Retorna todos os itens atualmente na lista."""
-        return [self._lista.item(i).text() for i in range(self._lista.count())]
+        """Os itens da lista — mais o que ficou digitado no campo sem clicar em
+        "Adicionar" (senão ele se perderia ao salvar)."""
+        itens = [etiqueta.texto for etiqueta in self._etiquetas()]
+        pendente = self._campo_novo_item.text().strip()
+        if pendente:
+            itens.append(pendente)
+        return itens
 
     def limpar(self) -> None:
-        """Remove todos os itens da lista e limpa o campo de digitação."""
-        self._lista.clear()
+        """Remove todos os itens e limpa o campo."""
+        for etiqueta in self._etiquetas():
+            self._remover(etiqueta)
         self._campo_novo_item.clear()
 
     def definir_itens(self, itens: list[str]) -> None:
-        """Substitui o conteúdo da lista pelos itens informados.
-
-        Usado para pré-popular o campo com valores já existentes (ex.: ao
-        abrir a edição de um cliente com nomes alternativos já cadastrados).
-
-        Args:
-            itens: Lista de textos a exibir.
-        """
-        self._lista.clear()
-        for item in itens:
-            self._lista.addItem(item)
+        """Substitui os itens da lista pelos informados."""
+        self.limpar()
+        for texto in itens:
+            self._incluir(texto)
 
 
 class CampoBuscaClienteWidget(QWidget):
