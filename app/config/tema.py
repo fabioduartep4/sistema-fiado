@@ -262,7 +262,8 @@ QTableWidget::item:selected, QListWidget::item:selected, QTreeWidget::item:selec
 
 /* Caixa de marcar dos itens de lista (ex.: contas a receber): sempre
    visível, vazia quando desmarcada e preenchida quando marcada. */
-QListWidget::indicator {{
+QListWidget::indicator,
+QCheckBox[papel="caixa_visivel"]::indicator {{
     width: 16px;
     height: 16px;
     border: 2px solid {c["texto_secundario"]};
@@ -270,7 +271,8 @@ QListWidget::indicator {{
     background-color: {c["fundo_alt"]};
 }}
 
-QListWidget::indicator:checked {{
+QListWidget::indicator:checked,
+QCheckBox[papel="caixa_visivel"]::indicator:checked {{
     border-color: {c["destaque"]};
     background-color: {c["destaque"]};
     image: url({_CAMINHO_CHECK});

@@ -24,7 +24,7 @@ from typing import Optional
 from app.database.connection import session_scope
 from app.models.compra import StatusCompra
 from app.repositories import cliente_repository, compra_repository, pagamento_repository
-from app.services import historico_service, quitacao_service
+from app.services import historico_service, juros_service, quitacao_service
 from app.services.auth_service import UsuarioAutenticado
 from app.services.usuario_service import PermissaoNegadaError
 from app.utils.error_handler import tratar_erros
@@ -40,6 +40,8 @@ class PagamentoRegistrado:
     valor_pago: Decimal
     valor_resto_gerado: Decimal
     valor_credito_gerado: Decimal = Decimal("0")
+    valor_juros_pago: Decimal = Decimal("0")
+    juros_dispensado: bool = False
 
 
 @tratar_erros
@@ -50,6 +52,7 @@ def registrar_pagamento(
     data_pagamento: date,
     observacoes: Optional[str] = None,
     compra_ids: Optional[list[str]] = None,
+    dispensar_juros: bool = False,
 ) -> PagamentoRegistrado:
     """Registra o recebimento de um pagamento e quita as compras.
 
@@ -57,6 +60,10 @@ def registrar_pagamento(
     "Resto" se o valor acabar no meio de uma compra). Com ``compra_ids``,
     quita integralmente só as compras escolhidas, em qualquer ordem — o
     valor pago precisa ser exatamente a soma delas.
+
+    Compras atrasadas são pagas com os juros por atraso calculados na data do
+    pagamento (ver ``app.services.juros_service``), a menos que o
+    Administrador dispense os juros (``dispensar_juros``).
 
     O que passar do total devido (ou o pagamento inteiro, se o cliente não
     deve nada) vira **crédito**, usado automaticamente nas próximas compras
@@ -97,6 +104,20 @@ def registrar_pagamento(
         cliente_repository.travar_conta(session, cliente.id)
         compras_abertas = compra_repository.listar_em_aberto_por_cliente(session, cliente.id)
 
+        if dispensar_juros and not usuario_logado.eh_administrador:
+            raise PermissaoNegadaError("Apenas administradores podem dispensar os juros.")
+        configuracao_juros = juros_service.configuracao_atual(session)
+
+        def fator_juros(compra) -> Decimal:  # type: ignore[no-untyped-def]
+            if dispensar_juros:
+                return Decimal("1")
+            return juros_service.fator(juros_service.data_de_inicio(compra), data_pagamento, configuracao_juros)
+
+        juros_que_havia = sum(
+            (juros_service.juros_da_compra(c, data_pagamento, configuracao_juros) for c in compras_abertas),
+            Decimal("0"),
+        )
+
         if compra_ids:
             escolhidas = set(compra_ids)
             selecionadas = [c for c in compras_abertas if str(c.id) in escolhidas]
@@ -104,7 +125,9 @@ def registrar_pagamento(
                 raise ValueError(
                     "Uma das contas selecionadas não está mais em aberto. Atualize a tela e tente de novo."
                 )
-            total_selecionado = sum((c.valor for c in selecionadas), Decimal("0"))
+            total_selecionado = sum(
+                (quitacao_service.devido(c, fator_juros(c)) for c in selecionadas), Decimal("0")
+            )
             if valor_pago != total_selecionado:
                 raise ValueError(
                     f"O valor pago ({formatar_reais(valor_pago)}) é diferente da soma das contas "
@@ -139,8 +162,14 @@ def registrar_pagamento(
             compras_abertas,
             valor_pago,
             data_do_resto=lambda _compra: data_pagamento,
+            fator_juros=fator_juros,
         )
         pagamento.valor_credito_gerado = sobra
+        pagamento.juros_dispensado = dispensar_juros and juros_que_havia > 0
+        valor_juros_pago = sum(
+            (a.valor_juros for a in pagamento_repository.listar_aplicacoes(session, pagamento.id)),
+            Decimal("0"),
+        )
 
         historico_service.registrar_historico(
             session,
@@ -148,7 +177,8 @@ def registrar_pagamento(
             entidade_id=pagamento.id,
             usuario_id=uuid.UUID(usuario_logado.id),
             acao="criacao",
-            valor_novo=f"valor_pago={valor_pago}, cliente_id={cliente.id}",
+            valor_novo=f"valor_pago={valor_pago}, cliente_id={cliente.id}"
+            + (", juros_dispensado=sim" if pagamento.juros_dispensado else ""),
         )
 
         return PagamentoRegistrado(
@@ -156,6 +186,8 @@ def registrar_pagamento(
             valor_pago=pagamento.valor_pago,
             valor_resto_gerado=valor_resto_gerado,
             valor_credito_gerado=sobra,
+            valor_juros_pago=valor_juros_pago,
+            juros_dispensado=pagamento.juros_dispensado,
         )
 
 
@@ -178,6 +210,7 @@ class CompraQuitadaResumo:
     valor_aplicado: Decimal
     eh_resto: bool
     origem_nfe_xml: Optional[str]
+    valor_juros: Decimal = Decimal("0")
 
 
 @dataclass(frozen=True)
@@ -192,6 +225,12 @@ class PagamentoResumo:
     ativo: bool
     compras_quitadas: list[CompraQuitadaResumo]
     valor_credito_gerado: Decimal = Decimal("0")
+    juros_dispensado: bool = False
+
+    @property
+    def valor_juros_pago(self) -> Decimal:
+        """Juros por atraso pagos neste recebimento."""
+        return sum((c.valor_juros for c in self.compras_quitadas), Decimal("0"))
 
     @property
     def valor_resto_gerado(self) -> Decimal:
@@ -234,6 +273,7 @@ def listar_pagamentos_por_cliente(cliente_id: str) -> list[PagamentoResumo]:
                 observacoes=p.observacoes,
                 ativo=p.ativo,
                 valor_credito_gerado=p.valor_credito_gerado,
+                juros_dispensado=p.juros_dispensado,
                 compras_quitadas=[
                     CompraQuitadaResumo(
                         compra_id=str(aplicacao.compra.id),
@@ -242,6 +282,7 @@ def listar_pagamentos_por_cliente(cliente_id: str) -> list[PagamentoResumo]:
                         valor_aplicado=aplicacao.valor_aplicado,
                         eh_resto=aplicacao.compra.eh_resto,
                         origem_nfe_xml=aplicacao.compra.origem_nfe_xml,
+                        valor_juros=aplicacao.valor_juros,
                     )
                     for aplicacao in pagamento_repository.listar_aplicacoes(session, p.id)
                 ],

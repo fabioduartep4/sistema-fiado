@@ -40,6 +40,8 @@ def montar_html_recibo_pagamento(
     valor_resto_gerado: Decimal,
     segunda_via: bool = False,
     valor_credito_gerado: Decimal = Decimal("0"),
+    valor_juros_pago: Decimal = Decimal("0"),
+    juros_dispensado: bool = False,
 ) -> str:
     """Monta o HTML do comprovante de um pagamento.
 
@@ -55,6 +57,8 @@ def montar_html_recibo_pagamento(
             histórico), para não ser confundido com um pagamento novo.
         valor_credito_gerado: Quanto passou do que o cliente devia e ficou
             como crédito (zero se nada).
+        valor_juros_pago: Parte do valor pago que foi juros por atraso.
+        juros_dispensado: Os juros por atraso foram dispensados.
 
     Returns:
         HTML pronto para impressão/pré-visualização (80mm).
@@ -70,6 +74,13 @@ def montar_html_recibo_pagamento(
             f"<p>Pago a mais: <strong>{formatar_reais(valor_credito_gerado)}</strong> ficou como "
             "crédito do cliente (abate as próximas compras).</p>"
         )
+    if valor_juros_pago > 0:
+        linha_resto = (
+            f"<p>Inclui <strong>{formatar_reais(valor_juros_pago)}</strong> de juros por atraso.</p>"
+            + linha_resto
+        )
+    if juros_dispensado:
+        linha_resto = "<p>Juros por atraso dispensados.</p>" + linha_resto
     linha_obs = f"<p>Obs: {escape(observacoes)}</p>" if observacoes else ""
     linha_segunda_via = (
         '<p style="text-align: center;"><strong>2ª VIA</strong></p>' if segunda_via else ""
@@ -121,7 +132,16 @@ def montar_html_extrato_cliente(
         HTML pronto para impressão/pré-visualização (80mm).
     """
     linhas_compras = "".join(
-        f"<p>{formatar_data_hora_compra(c)} - {formatar_reais(c.valor)}</p>" for c in compras
+        f"<p>{formatar_data_hora_compra(c)} - {formatar_reais(c.valor)}"
+        + (f" + {formatar_reais(c.juros)} juros" if c.juros > 0 else "")
+        + "</p>"
+        for c in compras
+    )
+    total_juros = sum((c.juros for c in compras), Decimal("0"))
+    linha_juros = (
+        f"<p>Juros por atraso: {formatar_reais(total_juros)} (já incluídos no total)</p>"
+        if total_juros > 0
+        else ""
     )
     if not linhas_compras:
         linhas_compras = "<p>Nenhuma compra em aberto.</p>"
@@ -136,6 +156,7 @@ def montar_html_extrato_cliente(
       <h3>COMPRAS</h3>
       {linhas_compras}
       <h3>TOTAL</h3>
+      {linha_juros}
       <p><strong>{formatar_reais(total_em_aberto)}</strong></p>
       {f"<h3>CRÉDITO</h3><p><strong>{formatar_reais(credito)}</strong></p>" if credito > 0 else ""}
     </body></html>

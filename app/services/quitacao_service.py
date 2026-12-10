@@ -38,6 +38,11 @@ def _sem_juros(_compra: Compra) -> Decimal:
     return Decimal("1")
 
 
+def devido(compra: Compra, fator: Decimal) -> Decimal:
+    """Quanto a compra deve com o fator de juros (1 = sem juros)."""
+    return _arredondar(compra.valor * fator)
+
+
 def quitar_compras_em_ordem(
     session: Session,
     pagamento_id: uuid.UUID,
@@ -71,14 +76,14 @@ def quitar_compras_em_ordem(
         if disponivel <= 0:
             break
         fator = fator_juros(compra)
-        devido = _arredondar(compra.valor * fator)
+        valor_devido = devido(compra, fator)
 
-        if disponivel >= devido:
+        if disponivel >= valor_devido:
             pagamento_repository.registrar_aplicacao(
-                session, pagamento_id, compra.id, compra.valor, devido - compra.valor
+                session, pagamento_id, compra.id, compra.valor, valor_devido - compra.valor
             )
             compra_repository.marcar_status(session, compra, StatusCompra.QUITADA)
-            disponivel -= devido
+            disponivel -= valor_devido
             continue
 
         parte_da_compra = _arredondar(disponivel / fator)

@@ -14,8 +14,9 @@ from difflib import SequenceMatcher
 from typing import Optional
 
 from app.database.connection import session_scope
+from app.models.compra import StatusCompra
 from app.repositories import cliente_repository, compra_repository, pagamento_repository
-from app.services import historico_service, quitacao_service
+from app.services import historico_service, juros_service, quitacao_service
 from app.services.auth_service import UsuarioAutenticado
 from app.services.usuario_service import PermissaoNegadaError
 from app.utils.error_handler import tratar_erros
@@ -159,6 +160,8 @@ class CompraResumo:
     descricao: str | None = None
     # Emissão da nota (compras de XML) ou momento do lançamento (as demais).
     data_hora: datetime | None = None
+    # Juros por atraso de hoje (só compras em aberto; zero sem atraso).
+    juros: Decimal = Decimal("0")
 
 
 @dataclass(frozen=True)
@@ -177,6 +180,8 @@ class ClienteFicha:
     limite_fiado: Optional[Decimal]
     # Pago a mais e ainda não usado (abate sozinho as próximas compras).
     credito: Decimal = Decimal("0")
+    # Quanto do total_em_aberto é juros por atraso.
+    total_juros: Decimal = Decimal("0")
 
 
 # A partir de quantos dígitos um número digitado também é procurado nos
@@ -364,12 +369,14 @@ def listar_clientes_com_status(
         clientes = cliente_repository.listar_ativos(session, termo_normalizado, codigo, digitos_telefone)
         saldos_por_cliente = compra_repository.listar_saldos_e_atrasos(session, data_limite)
         creditos = pagamento_repository.somar_creditos_por_cliente(session)
+        juros = juros_service.juros_por_cliente(session)
 
         resultado = []
         for cliente in clientes:
             saldo_total, saldo_atrasado = saldos_por_cliente.get(
                 cliente.id, (Decimal("0"), Decimal("0"))
             )
+            saldo_total += juros.get(cliente.id, Decimal("0"))
             telefone = cliente.telefones[0].numero if cliente.telefones else None
             resultado.append(
                 ClienteStatusResumo(
@@ -388,7 +395,7 @@ def listar_clientes_com_status(
         return resultado
 
 
-def _montar_ficha(cliente_id_str: str, session) -> ClienteFicha:  # type: ignore[no-untyped-def]
+def _montar_ficha(cliente_id_str: str, session, ate: date | None = None) -> ClienteFicha:  # type: ignore[no-untyped-def]
     """Monta o DTO de ficha a partir de um cliente já carregado na sessão."""
     cliente = cliente_repository.buscar_por_id(session, uuid.UUID(cliente_id_str))
     if cliente is None or not cliente.ativo:
@@ -396,6 +403,16 @@ def _montar_ficha(cliente_id_str: str, session) -> ClienteFicha:  # type: ignore
 
     compras = compra_repository.listar_por_cliente(session, cliente.id)
     total_em_aberto = compra_repository.calcular_total_em_aberto(session, cliente.id)
+
+    # Juros por atraso de cada compra em aberto, na data pedida (hoje, se nenhuma).
+    configuracao_juros = juros_service.configuracao_atual(session)
+    ate = ate or date.today()
+    juros_por_compra = {
+        c.id: juros_service.juros_da_compra(c, ate, configuracao_juros)
+        for c in compras
+        if c.status != StatusCompra.QUITADA
+    }
+    total_juros = sum(juros_por_compra.values(), Decimal("0"))
 
     return ClienteFicha(
         id=str(cliente.id),
@@ -414,10 +431,12 @@ def _montar_ficha(cliente_id_str: str, session) -> ClienteFicha:  # type: ignore
                 origem_nfe_xml=c.origem_nfe_xml,
                 descricao=c.descricao,
                 data_hora=c.data_hora_emissao or c.criado_em,
+                juros=juros_por_compra.get(c.id, Decimal("0")),
             )
             for c in compras
         ],
-        total_em_aberto=total_em_aberto,
+        total_em_aberto=total_em_aberto + total_juros,
+        total_juros=total_juros,
         confirmado=cliente.confirmado,
         limite_fiado=cliente.limite_fiado,
         credito=quitacao_service.credito_do_cliente(session, cliente.id),
@@ -425,11 +444,13 @@ def _montar_ficha(cliente_id_str: str, session) -> ClienteFicha:  # type: ignore
 
 
 @tratar_erros
-def obter_ficha(cliente_id: str) -> ClienteFicha:
+def obter_ficha(cliente_id: str, ate: date | None = None) -> ClienteFicha:
     """Monta a ficha completa de um cliente (dados + compras + total em aberto).
 
     Args:
         cliente_id: UUID (como texto) do cliente.
+        ate: Data para calcular os juros por atraso (padrão: hoje) — a tela
+            de recebimento usa a data do pagamento.
 
     Returns:
         A :class:`ClienteFicha` do cliente.
@@ -438,7 +459,7 @@ def obter_ficha(cliente_id: str) -> ClienteFicha:
         ValueError: Se o cliente não existir ou estiver inativo.
     """
     with session_scope() as session:
-        return _montar_ficha(cliente_id, session)
+        return _montar_ficha(cliente_id, session, ate)
 
 
 @tratar_erros

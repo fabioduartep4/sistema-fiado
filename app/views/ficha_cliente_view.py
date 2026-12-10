@@ -241,6 +241,8 @@ class FichaClienteView(QDialog):
                 texto_limite += "  ⚠ Acima do limite"
         else:
             texto_limite = "Sem limite de fiado definido"
+        if ficha.total_juros > 0:
+            texto_limite = f"Inclui {formatar_reais(ficha.total_juros)} de juros por atraso  •  " + texto_limite
         if tem_credito:
             texto_limite = "Pago a mais. Abate sozinho as próximas compras."
         self._label_limite_disponivel.setText(texto_limite)
@@ -274,6 +276,8 @@ class FichaClienteView(QDialog):
             marca_resto = " [Resto]" if compra.eh_resto else ""
             marca_xml = " 📄" if compra.origem_nfe_xml else ""
             texto = f"{formatar_data_hora_compra(compra)} — {formatar_reais(compra.valor)}{marca_resto}{marca_xml}"
+            if compra.juros > 0:
+                texto += f"\n      + {formatar_reais(compra.juros)} de juros por atraso"
             if compra.descricao:
                 texto += f"\n      Obs.: {compra.descricao}"
             item = QListWidgetItem(texto)

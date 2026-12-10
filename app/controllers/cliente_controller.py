@@ -7,6 +7,8 @@ negócio ou acesso a dados.
 
 from __future__ import annotations
 
+from datetime import date
+
 from decimal import Decimal
 from typing import Optional
 
@@ -62,9 +64,9 @@ class ClienteController:
         """Conta quantos clientes ativos existem no sistema."""
         return cliente_service.contar_clientes_ativos()
 
-    def ficha(self, cliente_id: str) -> ClienteFicha:
-        """Obtém a ficha completa de um cliente."""
-        return cliente_service.obter_ficha(cliente_id)
+    def ficha(self, cliente_id: str, ate: date | None = None) -> ClienteFicha:
+        """Obtém a ficha completa de um cliente (juros calculados em ``ate``, padrão hoje)."""
+        return cliente_service.obter_ficha(cliente_id, ate)
 
     def editar(
         self,

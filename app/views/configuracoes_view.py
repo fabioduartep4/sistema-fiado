@@ -17,12 +17,15 @@ vez, na inicialização, em ``app/main.py``).
 from __future__ import annotations
 
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFileDialog,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QSpinBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -66,6 +69,7 @@ class ConfiguracoesView(QWidget):
         abas = QTabWidget()
         abas.addTab(self._construir_aba_geral(), "Geral")
         abas.addTab(UsuarioView(usuario_logado), "Usuários")
+        abas.addTab(self._construir_aba_juros(), "Juros por atraso")
 
         layout = QVBoxLayout()
         layout.addWidget(titulo)
@@ -158,6 +162,99 @@ class ConfiguracoesView(QWidget):
         self._carregar_pasta_xml_atual()
         self._carregar_ultima_importacao()
         return pagina
+
+    # -- Sub-aba: Juros por atraso --------------------------------------------
+
+    def _construir_aba_juros(self) -> QWidget:
+        pagina = QWidget()
+
+        explicacao = QLabel(
+            "<b>Como funciona</b> (para cada compra em aberto, contando da data da compra):<br>"
+            "• até o prazo abaixo: sem juros;<br>"
+            "• ao completar o prazo: multa de <b>5%</b> sobre a compra;<br>"
+            "• a cada <b>7 dias</b> depois disso: mais <b>1%</b>, sobre o valor já com juros.<br><br>"
+            "Exemplo com R$ 100,00 e prazo de 45 dias: R$ 105,00 no 45º dia, R$ 106,05 no 52º, "
+            "R$ 107,11 no 59º.<br><br>"
+            "Os juros aparecem escritos como <b>juros por atraso</b> na ficha, no extrato, no "
+            "recebimento e no lembrete do WhatsApp. Ao receber, o Administrador pode dispensá-los.<br>"
+            "Ao ligar, nenhuma conta ganha juros no mesmo dia: as compras de antes contam o prazo "
+            "a partir do dia em que os juros foram ligados."
+        )
+        explicacao.setWordWrap(True)
+
+        self._caixa_juros_ativo = QCheckBox("Cobrar juros por atraso")
+        self._caixa_juros_ativo.setProperty("papel", "caixa_visivel")
+        self._campo_dias_juros = QSpinBox()
+        self._campo_dias_juros.setRange(1, 365)
+        self._campo_dias_juros.setSuffix(" dias")
+        self._campo_dias_juros.setMinimumHeight(36)
+        self._campo_dias_juros.setMaximumWidth(140)
+
+        linha_dias = QHBoxLayout()
+        linha_dias.addWidget(QLabel("Começar a cobrar com quantos dias de atraso:"))
+        linha_dias.addWidget(self._campo_dias_juros)
+        linha_dias.addStretch()
+
+        self._label_situacao_juros = QLabel()
+        self._label_situacao_juros.setProperty("papel", "secundario")
+
+        botao_salvar = QPushButton("Salvar Juros")
+        botao_salvar.setIcon(icone("DEVICE_FLOPPY"))
+        botao_salvar.setMinimumHeight(40)
+        botao_salvar.clicked.connect(self._salvar_juros)
+
+        layout = QVBoxLayout(pagina)
+        layout.addWidget(explicacao)
+        layout.addSpacing(12)
+        layout.addWidget(self._caixa_juros_ativo)
+        layout.addLayout(linha_dias)
+        layout.addWidget(self._label_situacao_juros)
+        layout.addWidget(botao_salvar)
+        layout.addStretch()
+
+        self._carregar_juros()
+        return pagina
+
+    def _carregar_juros(self) -> None:
+        try:
+            configuracao = self._controller.obter_juros()
+        except Exception:
+            logger.exception("Falha ao carregar a configuração dos juros.")
+            return
+        self._juros_estavam_ativos = configuracao.ativo
+        self._caixa_juros_ativo.setChecked(configuracao.ativo)
+        self._campo_dias_juros.setValue(configuracao.dias_para_comecar)
+        if configuracao.ativo and configuracao.ligado_em is not None:
+            self._label_situacao_juros.setText(f"Ligados desde {configuracao.ligado_em:%d/%m/%Y}.")
+        else:
+            self._label_situacao_juros.setText("Desligados: nenhuma conta tem juros.")
+
+    def _salvar_juros(self) -> None:
+        ativo = self._caixa_juros_ativo.isChecked()
+        dias = self._campo_dias_juros.value()
+        if ativo and not getattr(self, "_juros_estavam_ativos", False):
+            resposta = QMessageBox.question(
+                self,
+                "Ligar os juros por atraso?",
+                f"A partir de hoje, compras com {dias} dias de atraso passam a ter juros.\n\n"
+                "Nenhuma conta ganha juros hoje: as compras de antes de hoje contam o prazo a "
+                "partir de hoje. Ligar?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if resposta != QMessageBox.StandardButton.Yes:
+                return
+        try:
+            self._controller.definir_juros(ativo, dias)
+        except (ErroDeNegocio, ValueError) as exc:
+            QMessageBox.warning(self, "Não foi possível salvar", str(exc))
+            return
+        except Exception:
+            logger.exception("Falha inesperada ao salvar a configuração dos juros.")
+            QMessageBox.critical(self, "Erro inesperado", "Não foi possível salvar a configuração.")
+            return
+        self._carregar_juros()
+        QMessageBox.information(self, "Configuração salva", "Juros por atraso atualizados.")
 
     def _carregar_tema_atual(self) -> None:
         try:

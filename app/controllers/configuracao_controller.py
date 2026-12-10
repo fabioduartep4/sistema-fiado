@@ -6,9 +6,10 @@ o ``app.services.configuracao_service``.
 
 from __future__ import annotations
 
-from app.services import configuracao_service
+from app.services import configuracao_service, juros_service
 from app.services.auth_service import UsuarioAutenticado
 from app.services.configuracao_service import ModoDataPadrao, ModoTema
+from app.services.juros_service import ConfiguracaoJuros
 
 
 class ConfiguracaoController:
@@ -37,3 +38,12 @@ class ConfiguracaoController:
     def definir_tema(self, tema: ModoTema) -> None:
         """Define o tema do sistema (configuração global; requer reiniciar)."""
         configuracao_service.definir_tema(self.usuario_logado, tema)
+
+    def obter_juros(self) -> ConfiguracaoJuros:
+        """Como os juros por atraso estão configurados."""
+        return juros_service.obter_configuracao()
+
+    def definir_juros(self, ativo: bool, dias_para_comecar: int) -> None:
+        """Liga/desliga os juros por atraso e define o prazo (só Administrador)."""
+        juros_service.definir_configuracao(self.usuario_logado, ativo, dias_para_comecar)
+
