@@ -34,10 +34,12 @@ class PagamentoController:
         data_pagamento: date,
         observacoes: Optional[str],
         compra_ids: Optional[list[str]] = None,
+        dispensar_juros: bool = False,
     ) -> PagamentoRegistrado:
         """Registra o recebimento de um pagamento (FIFO, ou só as compras escolhidas)."""
         return pagamento_service.registrar_pagamento(
-            self.usuario_logado, cliente_id, valor_pago, data_pagamento, observacoes, compra_ids
+            self.usuario_logado, cliente_id, valor_pago, data_pagamento, observacoes, compra_ids,
+            dispensar_juros,
         )
 
     def listar_pagamentos(self, cliente_id: str) -> list[PagamentoResumo]:

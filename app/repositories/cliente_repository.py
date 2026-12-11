@@ -352,6 +352,18 @@ def confirmar(session: Session, cliente: Cliente) -> None:
     session.flush()
 
 
+def listar_ativos_com_nomes_alternativos(session: Session) -> list[Cliente]:
+    """Lista todos os clientes ativos já com os nomes alternativos carregados
+    (numa consulta só), para comparar nomes em memória — ver
+    ``cliente_service.buscar_parecidos``."""
+    stmt = (
+        select(Cliente)
+        .where(Cliente.ativo.is_(True))
+        .options(selectinload(Cliente.nomes_alternativos))
+    )
+    return list(session.execute(stmt).scalars().all())
+
+
 def listar_ativos_agrupaveis(session: Session) -> list[Cliente]:
     """Lista todos os clientes ativos, ordenados por nome normalizado.
 

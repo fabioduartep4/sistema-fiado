@@ -27,6 +27,7 @@ from openpyxl.utils import get_column_letter
 from sqlalchemy.orm import Session
 
 from app.database.connection import session_scope
+from app.models.compra import Compra
 from app.models.usuario import PerfilUsuario
 from app.repositories import (
     cliente_repository,
@@ -36,6 +37,7 @@ from app.repositories import (
     relatorio_repository,
     usuario_repository,
 )
+from app.services import juros_service
 from app.services.auth_service import UsuarioAutenticado
 from app.services.usuario_service import PermissaoNegadaError
 from app.utils.error_handler import tratar_erros
@@ -236,6 +238,22 @@ def _descrever_acao(
             return f'Reativou o usuário "{nome}".'
         if acao == "exclusao_logica":
             return f'Inativou o usuário "{nome}".'
+
+    if entidade == "Compra" and acao == "criacao":
+        valor_texto = _extrair_campo(valor_novo, "valor")
+        valor = formatar_reais(Decimal(valor_texto)) if valor_texto else "R$ ?"
+        compra = session.get(Compra, entidade_id)
+        cliente = cliente_repository.buscar_por_id(session, compra.cliente_id) if compra else None
+        nome = cliente.nome_principal if cliente else "?"
+        return f'Lançou uma compra de {valor} para o cliente "{nome}".'
+
+    if entidade == "Pagamento" and acao == "criacao":
+        valor_texto = _extrair_campo(valor_novo, "valor_pago")
+        valor = formatar_reais(Decimal(valor_texto)) if valor_texto else "R$ ?"
+        pagamento = pagamento_repository.buscar_por_id(session, entidade_id)
+        cliente = cliente_repository.buscar_por_id(session, pagamento.cliente_id) if pagamento else None
+        nome = cliente.nome_principal if cliente else "?"
+        return f'Recebeu {valor} do cliente "{nome}".'
 
     if entidade == "Pagamento" and acao == "estorno":
         valor_texto = _extrair_campo(valor_antigo, "valor_pago")
@@ -463,12 +481,13 @@ def listar_saldos_em_aberto(usuario_logado: UsuarioAutenticado) -> list[SaldoCli
     _exigir_administrador(usuario_logado)
     with session_scope() as session:
         linhas = relatorio_repository.listar_saldos_em_aberto(session)
+        juros = juros_service.juros_por_cliente(session)
         return [
             SaldoClienteResumo(
                 id=str(cliente.id),
                 id_visivel=cliente.id_visivel,
                 nome_principal=cliente.nome_principal,
-                total_em_aberto=Decimal(total),
+                total_em_aberto=Decimal(total) + juros.get(cliente.id, Decimal("0")),
             )
             for cliente, total in linhas
         ]
@@ -501,6 +520,7 @@ def listar_saldos_em_atraso(
 
     with session_scope() as session:
         linhas = relatorio_repository.listar_saldos_em_atraso(session, data_limite)
+        juros = juros_service.juros_por_cliente(session, hoje)
         resultado = []
         for cliente, total_em_atraso, total_em_aberto, data_mais_antiga in linhas:
             telefone = cliente.telefones[0].numero if cliente.telefones else None
@@ -511,7 +531,7 @@ def listar_saldos_em_atraso(
                     nome_principal=cliente.nome_principal,
                     telefone=telefone,
                     total_em_atraso=Decimal(total_em_atraso),
-                    total_em_aberto=Decimal(total_em_aberto),
+                    total_em_aberto=Decimal(total_em_aberto) + juros.get(cliente.id, Decimal("0")),
                     dias_desde_a_compra_mais_antiga=(hoje - data_mais_antiga).days,
                 )
             )
@@ -542,7 +562,19 @@ def listar_clientes_acima_do_limite(
     _exigir_administrador(usuario_logado)
 
     with session_scope() as session:
-        linhas = relatorio_repository.listar_clientes_acima_do_limite(session)
+        juros = juros_service.juros_por_cliente(session)
+        if juros:
+            # Com juros por atraso, o limite é comparado com o total já com
+            # juros — o que a consulta (só compras) não sabe fazer.
+            linhas = [
+                (cliente, Decimal(total) + juros.get(cliente.id, Decimal("0")))
+                for cliente, total in relatorio_repository.listar_saldos_em_aberto(session)
+                if cliente.limite_fiado is not None
+            ]
+            linhas = [(c, t) for c, t in linhas if t > c.limite_fiado]
+            linhas.sort(key=lambda par: par[1] - par[0].limite_fiado, reverse=True)
+        else:
+            linhas = relatorio_repository.listar_clientes_acima_do_limite(session)
         resultado = []
         for cliente, total in linhas:
             telefone = cliente.telefones[0].numero if cliente.telefones else None
@@ -844,8 +876,14 @@ def obter_painel_saldos(usuario_logado: UsuarioAutenticado) -> PainelSaldos:
 
     with session_scope() as session:
         evolucao = relatorio_repository.listar_evolucao_mensal(session, meses=6)
-        total_aberto_geral = relatorio_repository.calcular_total_em_aberto_geral(session)
-        saldos = relatorio_repository.listar_saldos_em_aberto(session)
+        juros = juros_service.juros_por_cliente(session)
+        total_aberto_geral = relatorio_repository.calcular_total_em_aberto_geral(session) + sum(
+            juros.values(), Decimal("0")
+        )
+        saldos = [
+            (cliente, Decimal(total) + juros.get(cliente.id, Decimal("0")))
+            for cliente, total in relatorio_repository.listar_saldos_em_aberto(session)
+        ]
 
         maiores_saldos = sorted(
             (

@@ -46,6 +46,7 @@ from app.views.componentes import (
     TAMANHO_MINIMO_DIALOGO_LANCAMENTO,
     CampoBuscaClienteWidget,
     desligar_botao_padrao,
+    preparar_para_teclado,
 )
 
 _ID_NENHUM_COMPRADOR = "__nenhum__"
@@ -252,11 +253,20 @@ class AdicionarCompraView(QWidget):
             )
             return
 
-        QMessageBox.information(
-            self,
-            "Compra registrada",
-            f"Compra de {formatar_reais(compra.valor)} registrada com sucesso para {data_compra.strftime('%d/%m/%Y')}.",
+        mensagem = (
+            f"Compra de {formatar_reais(compra.valor)} registrada com sucesso para "
+            f"{data_compra.strftime('%d/%m/%Y')}."
         )
+        if compra.credito_usado > 0:
+            mensagem += (
+                f"\n\n{formatar_reais(compra.credito_usado)} foram pagos com o crédito do cliente"
+                + (
+                    f" (ainda sobram {formatar_reais(compra.credito_restante)} de crédito)."
+                    if compra.credito_restante > 0
+                    else "; o crédito acabou."
+                )
+            )
+        QMessageBox.information(self, "Compra registrada", mensagem)
         self._campo_valor.clear()
         self._campo_observacoes.clear()
         self._campo_data.setDate(QDate(obter_data_padrao()))
@@ -303,6 +313,7 @@ class AdicionarCompraDialog(QDialog):
         layout.addWidget(botao_fechar)
         self.setLayout(layout)
         desligar_botao_padrao(self)
+        preparar_para_teclado(self)
 
     def showEvent(self, evento) -> None:  # noqa: N802 (nome exigido pelo Qt)
         super().showEvent(evento)

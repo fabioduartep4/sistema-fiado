@@ -15,7 +15,7 @@ from typing import Optional
 
 from app.database.connection import session_scope
 from app.repositories import cliente_repository, compra_repository
-from app.services import historico_service
+from app.services import historico_service, quitacao_service
 from app.services.auth_service import UsuarioAutenticado
 from app.utils.error_handler import tratar_erros
 
@@ -35,6 +35,9 @@ class CompraCriada:
     id: str
     valor: Decimal
     data: date
+    # Quanto do crédito do cliente foi usado nesta compra, e quanto sobrou.
+    credito_usado: Decimal = Decimal("0")
+    credito_restante: Decimal = Decimal("0")
 
 
 @tratar_erros
@@ -158,4 +161,12 @@ def registrar_compra(
             acao="criacao",
             valor_novo=f"valor={valor}, data={data_compra}",
         )
-        return CompraCriada(id=str(compra.id), valor=compra.valor, data=compra.data)
+        # Se o cliente tinha crédito, ele já abate esta compra.
+        credito_usado = quitacao_service.aplicar_credito(session, cliente.id)
+        return CompraCriada(
+            id=str(compra.id),
+            valor=compra.valor,
+            data=compra.data,
+            credito_usado=credito_usado,
+            credito_restante=quitacao_service.credito_do_cliente(session, cliente.id) if credito_usado else Decimal("0"),
+        )

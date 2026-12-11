@@ -23,7 +23,8 @@ assim que é aberta.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -38,6 +39,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.config.logging_config import logger
+from app.config.tema import cores_do_tema_aplicado
 from app.controllers.cliente_controller import ClienteController
 from app.controllers.pagamento_controller import PagamentoController
 from app.controllers.xml_importacao_controller import XmlImportacaoController
@@ -47,6 +49,7 @@ from app.services.cliente_service import ClienteFicha
 from app.utils.documentos import formatar_data_hora_compra, montar_html_extrato_cliente
 from app.utils.exceptions import ErroDeNegocio
 from app.utils.icons import icone
+from app.views.componentes import preparar_para_teclado
 from app.utils.impressao import exibir_pre_visualizacao_impressao
 from app.utils.formatacao import formatar_reais
 from app.views.adicionar_compra_view import AdicionarCompraDialog
@@ -99,6 +102,7 @@ class FichaClienteView(QDialog):
         layout_card = QVBoxLayout(self._card_saldo)
         label_card_titulo = QLabel("SALDO EM ABERTO")
         label_card_titulo.setProperty("papel", "secundario")
+        self._label_card_titulo = label_card_titulo
         self._label_saldo_valor = QLabel()
         self._label_saldo_valor.setStyleSheet("font-size: 24px; font-weight: 700;")
         self._label_limite_disponivel = QLabel()
@@ -107,9 +111,9 @@ class FichaClienteView(QDialog):
         layout_card.addWidget(self._label_saldo_valor)
         layout_card.addWidget(self._label_limite_disponivel)
 
-        botao_adicionar_compra = QPushButton("+ Nova Compra")
+        botao_adicionar_compra = QPushButton("+ Nova Compra (F2)")
         botao_adicionar_compra.setIcon(icone("SHOPPING_CART_PLUS", tamanho=22, cor="#ffffff"))
-        botao_receber_conta = QPushButton("Receber Pagamento")
+        botao_receber_conta = QPushButton("Receber Pagamento (F3)")
         botao_receber_conta.setIcon(icone("CASH_BANKNOTE", tamanho=22, cor="#ffffff"))
         for botao_principal in (botao_adicionar_compra, botao_receber_conta):
             botao_principal.setProperty("importancia", "primaria")
@@ -119,6 +123,9 @@ class FichaClienteView(QDialog):
             botao_principal.setIconSize(QSize(22, 22))
         botao_adicionar_compra.clicked.connect(self._adicionar_compra)
         botao_receber_conta.clicked.connect(self._receber_conta)
+        self._botao_nova_compra = botao_adicionar_compra
+        QShortcut(QKeySequence("F2"), self).activated.connect(self._adicionar_compra)
+        QShortcut(QKeySequence("F3"), self).activated.connect(self._receber_conta)
 
         layout_botoes_principais = QHBoxLayout()
         layout_botoes_principais.addWidget(botao_adicionar_compra)
@@ -185,8 +192,14 @@ class FichaClienteView(QDialog):
         layout.addLayout(layout_botoes_extrato)
         layout.addLayout(layout_botoes_secundarios)
         self.setLayout(layout)
+        preparar_para_teclado(self)
 
         self._carregar_ficha()
+
+    def showEvent(self, evento) -> None:  # noqa: N802 (nome exigido pelo Qt)
+        """Abre com "Nova Compra" selecionado (Enter já lança uma compra)."""
+        super().showEvent(evento)
+        QTimer.singleShot(0, self._botao_nova_compra.setFocus)
 
     def _carregar_ficha(self) -> None:
         try:
@@ -214,6 +227,13 @@ class FichaClienteView(QDialog):
 
         excedido = ficha.limite_fiado is not None and ficha.total_em_aberto > ficha.limite_fiado
         self._label_saldo_valor.setText(f"{formatar_reais(ficha.total_em_aberto)}")
+        # Com crédito (pagou a mais), o cartão mostra o crédito, em verde.
+        tem_credito = ficha.credito > 0
+        self._label_card_titulo.setText("CRÉDITO DO CLIENTE" if tem_credito else "SALDO EM ABERTO")
+        if tem_credito:
+            self._label_saldo_valor.setText(formatar_reais(ficha.credito))
+        cor = f" color: {cores_do_tema_aplicado()['sucesso']};" if tem_credito else ""
+        self._label_saldo_valor.setStyleSheet("font-size: 24px; font-weight: 700;" + cor)
         if ficha.limite_fiado is not None:
             disponivel = ficha.limite_fiado - ficha.total_em_aberto
             texto_limite = f"Limite: {formatar_reais(ficha.limite_fiado)}  •  Disponível: {formatar_reais(disponivel)}"
@@ -221,6 +241,10 @@ class FichaClienteView(QDialog):
                 texto_limite += "  ⚠ Acima do limite"
         else:
             texto_limite = "Sem limite de fiado definido"
+        if ficha.total_juros > 0:
+            texto_limite = f"Inclui {formatar_reais(ficha.total_juros)} de juros por atraso  •  " + texto_limite
+        if tem_credito:
+            texto_limite = "Pago a mais. Abate sozinho as próximas compras."
         self._label_limite_disponivel.setText(texto_limite)
 
         self._botao_lembrete.setVisible(ficha.total_em_aberto > 0)
@@ -252,6 +276,8 @@ class FichaClienteView(QDialog):
             marca_resto = " [Resto]" if compra.eh_resto else ""
             marca_xml = " 📄" if compra.origem_nfe_xml else ""
             texto = f"{formatar_data_hora_compra(compra)} — {formatar_reais(compra.valor)}{marca_resto}{marca_xml}"
+            if compra.juros > 0:
+                texto += f"\n      + {formatar_reais(compra.juros)} de juros por atraso"
             if compra.descricao:
                 texto += f"\n      Obs.: {compra.descricao}"
             item = QListWidgetItem(texto)
@@ -315,6 +341,7 @@ class FichaClienteView(QDialog):
             telefones=self._ficha.telefones,
             compras=self._compras_em_aberto(),
             total_em_aberto=self._ficha.total_em_aberto,
+            credito=self._ficha.credito,
         )
         exibir_pre_visualizacao_impressao(self, f"Extrato — {self._ficha.nome_principal}", html)
 

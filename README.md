@@ -29,7 +29,7 @@ Feito em Python com PySide6 (interface) e PostgreSQL (dados).
 | **Saldos** | Situação das contas: total em aberto, clientes acima do limite, clientes com maior atraso (com **Lembretes em lote**), evolução de vendas dos últimos 6 meses, maiores saldos e a lista de todos os clientes com saldo, com busca e exportação para CSV/Excel. |
 | **Histórico** | Vendas e recebimentos (com filtro de período, cliente e tipo), alterações feitas no sistema e log de erros. Cada tabela traz as 200 linhas mais recentes; **Carregar mais** traz as seguintes. |
 | **Backups** | Pasta de backup, backup manual e restauração. |
-| **Configurações** | Modo de data padrão, tema claro/escuro, pasta dos XMLs, importação de XML, clientes duplicados e usuários. |
+| **Configurações** | Modo de data padrão, tema claro/escuro, pasta dos XMLs, importação de XML, clientes duplicados, usuários e juros por atraso. |
 
 O botão **+ Novo Lançamento**, no topo de todas as telas, abre direto
 **Compra** ou **Pagamento**.
@@ -50,6 +50,20 @@ O botão **+ Novo Lançamento**, no topo de todas as telas, abre direto
 
   Um pagamento pode ser estornado pelo Histórico do cliente (duplo clique
   no pagamento, ou "Detalhes / Estornar").
+- **Crédito (saldo positivo)**: o cliente pode pagar mais do que deve, ou
+  pagar sem dever nada (o sistema pede confirmação). A sobra fica como
+  **crédito** e abate sozinha as próximas compras, à mão ou do XML. O
+  crédito aparece em verde na ficha e na lista de Clientes.
+- **Juros por atraso** (liga e desliga em Configurações > Juros por atraso;
+  começa desligado): por compra, a partir da data dela. Ao completar o
+  prazo (padrão **45 dias**): multa (padrão **5%**); a cada **7 dias**
+  depois, mais um acréscimo (padrão **1%**) sobre o valor já com juros. O
+  prazo e as duas porcentagens são alterados na mesma tela. Ao ligar, os
+  juros já valem desde a data de cada compra (contas antigas entram com
+  juros na hora). Aparecem escritos como "juros por atraso" na ficha, no
+  extrato, no recebimento e no lembrete. Um pagamento parcial abate a
+  compra e os juros na mesma proporção, e o "Resto" continua contando da
+  data original. Ao receber, o Administrador pode **dispensar os juros**.
 - **Limite de fiado**: opcional, por cliente. Quem passa do limite aparece
   em destaque no Início e em Clientes.
 - **Atraso**: cliente com compra em aberto há mais de 30 dias (o número de
@@ -71,10 +85,20 @@ Em **Configurações**, escolha a pasta onde o emissor de notas grava os
 XMLs. Ao abrir o sistema (ou em **Importar XMLs Agora**), ele procura notas
 de **venda a prazo pagas com Crédito Loja** que ainda não foram importadas
 e pergunta a qual cliente cada uma pertence (ou cria um cliente novo,
-marcado como "pendente de confirmação"). Só a parte da nota paga no fiado
+marcado como "pendente de confirmação"). Antes de criar um cliente novo, o
+sistema mostra os já cadastrados com nome parecido (erro de digitação,
+nome incompleto, apelido) para vincular a um deles, e no fim pede
+confirmação com a lista dos clientes que serão criados. Só a parte da nota paga no fiado
 vira compra. No Histórico, essas vendas aparecem com a data e a hora de
 emissão da nota. Os produtos da nota podem ser vistos pela ficha do
 cliente.
+
+### Notificações (sininho)
+
+O Administrador vê no sininho, no alto da janela, o que os Funcionários
+fizeram à mão: compras lançadas, recebimentos, estornos e cadastro,
+edição ou exclusão de clientes. O número em vermelho são as novas; abrir a
+lista marca como lidas. Importações de XML não entram.
 
 ### Lembrete por WhatsApp
 
@@ -148,12 +172,18 @@ arquivo do Drive e use **Restaurar Backup**. A configuração fica em
 
 | Atalho | Ação |
 |---|---|
+| `F2` | Lançar compra (de qualquer tela; na ficha, para aquele cliente) |
+| `F3` | Receber pagamento (de qualquer tela; na ficha, para aquele cliente) |
 | `Ctrl+N` | Novo cliente |
 | `Ctrl+F` | Buscar cliente |
 | `Ctrl+Q` | Sair |
 | `Enter` na busca de cliente | Escolhe o primeiro resultado (setas ↑ ↓ mudam o escolhido) |
 | `Enter` no valor | Salva a compra / confirma o pagamento |
+| Setas ↑ ↓ na busca da tela Clientes | Andam pela lista |
 | `Enter` na tela Clientes | Abre a ficha do cliente |
+| `Enter` num botão selecionado | Aciona o botão |
+| `Espaço` na lista de contas (Receber) | Marca/desmarca a conta |
+| `Esc` | Fecha a janela |
 
 Adicionar Compra e Receber Conta já abrem com o cursor no campo certo, para
 lançar sem usar o mouse.

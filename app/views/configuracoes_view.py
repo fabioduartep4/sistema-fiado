@@ -16,13 +16,20 @@ vez, na inicialização, em ``app/main.py``).
 
 from __future__ import annotations
 
+from datetime import date, timedelta
+from decimal import Decimal
+
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QFileDialog,
+    QGridLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QSpinBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -34,6 +41,8 @@ from app.controllers.configuracao_controller import ConfiguracaoController
 from app.controllers.xml_importacao_controller import XmlImportacaoController
 from app.services.auth_service import UsuarioAutenticado
 from app.services.configuracao_service import ModoDataPadrao, ModoTema
+from app.services.juros_service import DIAS_ENTRE_ACRESCIMOS, ConfiguracaoJuros, juros
+from app.utils.formatacao import formatar_reais
 from app.utils.exceptions import ErroDeNegocio
 from app.utils.icons import icone
 from app.views.mesclar_clientes_view import MesclarClientesDialog
@@ -66,6 +75,7 @@ class ConfiguracoesView(QWidget):
         abas = QTabWidget()
         abas.addTab(self._construir_aba_geral(), "Geral")
         abas.addTab(UsuarioView(usuario_logado), "Usuários")
+        abas.addTab(self._construir_aba_juros(), "Juros por atraso")
 
         layout = QVBoxLayout()
         layout.addWidget(titulo)
@@ -158,6 +168,136 @@ class ConfiguracoesView(QWidget):
         self._carregar_pasta_xml_atual()
         self._carregar_ultima_importacao()
         return pagina
+
+    # -- Sub-aba: Juros por atraso --------------------------------------------
+
+    def _construir_aba_juros(self) -> QWidget:
+        pagina = QWidget()
+
+        self._explicacao_juros = QLabel()
+        self._explicacao_juros.setWordWrap(True)
+
+        self._caixa_juros_ativo = QCheckBox("Cobrar juros por atraso")
+        self._caixa_juros_ativo.setProperty("papel", "caixa_visivel")
+
+        self._campo_dias_juros = QSpinBox()
+        self._campo_dias_juros.setRange(1, 365)
+        self._campo_dias_juros.setSuffix(" dias")
+        self._campo_multa_juros = QDoubleSpinBox()
+        self._campo_acrescimo_juros = QDoubleSpinBox()
+        for campo in (self._campo_multa_juros, self._campo_acrescimo_juros):
+            campo.setRange(0, 100)
+            campo.setDecimals(2)
+            campo.setSingleStep(0.5)
+            campo.setSuffix(" %")
+        for campo in (self._campo_dias_juros, self._campo_multa_juros, self._campo_acrescimo_juros):
+            campo.setMinimumHeight(36)
+            campo.setMaximumWidth(140)
+            campo.valueChanged.connect(self._atualizar_explicacao_juros)
+
+        grade = QGridLayout()
+        grade.addWidget(QLabel("Começar a cobrar com quantos dias de atraso:"), 0, 0)
+        grade.addWidget(self._campo_dias_juros, 0, 1)
+        grade.addWidget(QLabel("Multa ao completar o prazo:"), 1, 0)
+        grade.addWidget(self._campo_multa_juros, 1, 1)
+        grade.addWidget(QLabel(f"Acréscimo a cada {DIAS_ENTRE_ACRESCIMOS} dias depois do prazo:"), 2, 0)
+        grade.addWidget(self._campo_acrescimo_juros, 2, 1)
+        grade.setColumnStretch(2, 1)
+
+        self._label_situacao_juros = QLabel()
+        self._label_situacao_juros.setProperty("papel", "secundario")
+
+        botao_salvar = QPushButton("Salvar Juros")
+        botao_salvar.setIcon(icone("DEVICE_FLOPPY"))
+        botao_salvar.setMinimumHeight(40)
+        botao_salvar.clicked.connect(self._salvar_juros)
+
+        layout = QVBoxLayout(pagina)
+        layout.addWidget(self._caixa_juros_ativo)
+        layout.addLayout(grade)
+        layout.addSpacing(8)
+        layout.addWidget(self._explicacao_juros)
+        layout.addWidget(self._label_situacao_juros)
+        layout.addWidget(botao_salvar)
+        layout.addStretch()
+
+        self._carregar_juros()
+        return pagina
+
+    def _atualizar_explicacao_juros(self, *_args) -> None:
+        """Explica a regra com os valores digitados, com um exemplo de R$ 100,00."""
+        dias = self._campo_dias_juros.value()
+        multa = Decimal(str(self._campo_multa_juros.value()))
+        acrescimo = Decimal(str(self._campo_acrescimo_juros.value()))
+        configuracao = ConfiguracaoJuros(
+            ativo=True, dias_para_comecar=dias, ligado_em=None,
+            multa_percentual=multa, acrescimo_percentual=acrescimo,
+        )
+        hoje = date.today()
+        exemplos = ", ".join(
+            f"{formatar_reais(Decimal('100') + juros(Decimal('100'), hoje - timedelta(days=d), hoje, configuracao))}"
+            f" no {d}º dia"
+            for d in (dias, dias + DIAS_ENTRE_ACRESCIMOS, dias + 2 * DIAS_ENTRE_ACRESCIMOS)
+        )
+        porcento = lambda valor: f"{valor:.2f}".rstrip("0").rstrip(".").replace(".", ",") + "%"  # noqa: E731
+        self._explicacao_juros.setText(
+            "<b>Como funciona</b> (para cada compra em aberto, contando da data da compra):<br>"
+            f"• até {dias - 1} dias de atraso: sem juros;<br>"
+            f"• ao completar {dias} dias: multa de <b>{porcento(multa)}</b> sobre a compra;<br>"
+            f"• a cada <b>{DIAS_ENTRE_ACRESCIMOS} dias</b> depois disso: mais <b>{porcento(acrescimo)}</b>, "
+            "sobre o valor já com juros.<br><br>"
+            f"Exemplo com R$ 100,00: {exemplos}.<br><br>"
+            "Os juros aparecem escritos como <b>juros por atraso</b> na ficha, no extrato, no "
+            "recebimento e no lembrete do WhatsApp. Ao receber, o Administrador pode dispensá-los.<br>"
+            "Ao ligar, os juros já valem desde a data de cada compra: contas antigas já entram com juros."
+        )
+
+    def _carregar_juros(self) -> None:
+        try:
+            configuracao = self._controller.obter_juros()
+        except Exception:
+            logger.exception("Falha ao carregar a configuração dos juros.")
+            return
+        self._juros_estavam_ativos = configuracao.ativo
+        self._caixa_juros_ativo.setChecked(configuracao.ativo)
+        self._campo_dias_juros.setValue(configuracao.dias_para_comecar)
+        self._campo_multa_juros.setValue(float(configuracao.multa_percentual))
+        self._campo_acrescimo_juros.setValue(float(configuracao.acrescimo_percentual))
+        if configuracao.ativo and configuracao.ligado_em is not None:
+            self._label_situacao_juros.setText(f"Ligados desde {configuracao.ligado_em:%d/%m/%Y}.")
+        elif configuracao.ativo:
+            self._label_situacao_juros.setText("Ligados.")
+        else:
+            self._label_situacao_juros.setText("Desligados: nenhuma conta tem juros.")
+        self._atualizar_explicacao_juros()
+
+    def _salvar_juros(self) -> None:
+        ativo = self._caixa_juros_ativo.isChecked()
+        dias = self._campo_dias_juros.value()
+        multa = Decimal(str(self._campo_multa_juros.value()))
+        acrescimo = Decimal(str(self._campo_acrescimo_juros.value()))
+        if ativo and not getattr(self, "_juros_estavam_ativos", False):
+            resposta = QMessageBox.question(
+                self,
+                "Ligar os juros por atraso?",
+                f"As compras com {dias} dias de atraso ou mais passam a ter juros já, contando "
+                "desde a data de cada compra.\n\nContas antigas em aberto entram com juros hoje. Ligar?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if resposta != QMessageBox.StandardButton.Yes:
+                return
+        try:
+            self._controller.definir_juros(ativo, dias, multa, acrescimo)
+        except (ErroDeNegocio, ValueError) as exc:
+            QMessageBox.warning(self, "Não foi possível salvar", str(exc))
+            return
+        except Exception:
+            logger.exception("Falha inesperada ao salvar a configuração dos juros.")
+            QMessageBox.critical(self, "Erro inesperado", "Não foi possível salvar a configuração.")
+            return
+        self._carregar_juros()
+        QMessageBox.information(self, "Configuração salva", "Juros por atraso atualizados.")
 
     def _carregar_tema_atual(self) -> None:
         try:

@@ -11,6 +11,7 @@ o formulário são as telas que já existem (``AdicionarCompraDialog``/
 from __future__ import annotations
 
 from PySide6.QtCore import QSize
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QPushButton, QWidget
 
 from app.services.auth_service import UsuarioAutenticado
@@ -28,16 +29,19 @@ class NovoLancamentoDialog(QDialog):
         self.setWindowTitle("Novo Lançamento")
         self.setMinimumSize(460, 150)
 
-        botao_compra = self._criar_botao("Compra", "SHOPPING_CART_PLUS")
+        botao_compra = self._criar_botao("Compra (F2)", "SHOPPING_CART_PLUS")
         botao_compra.clicked.connect(self._abrir_compra)
 
-        botao_pagamento = self._criar_botao("Pagamento", "CASH_BANKNOTE")
+        botao_pagamento = self._criar_botao("Pagamento (F3)", "CASH_BANKNOTE")
         botao_pagamento.clicked.connect(self._abrir_pagamento)
 
         layout = QHBoxLayout()
         layout.addWidget(botao_compra)
         layout.addWidget(botao_pagamento)
         self.setLayout(layout)
+
+        QShortcut(QKeySequence("F2"), self).activated.connect(self._abrir_compra)
+        QShortcut(QKeySequence("F3"), self).activated.connect(self._abrir_pagamento)
 
     @staticmethod
     def _criar_botao(texto: str, nome_icone: str) -> QPushButton:

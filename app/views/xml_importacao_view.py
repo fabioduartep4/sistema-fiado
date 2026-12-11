@@ -10,11 +10,16 @@ ao vivo do arquivo XML original (nunca duplicados no banco).
 
 from __future__ import annotations
 
-from PySide6.QtCore import QThread, Signal
+from decimal import Decimal
+
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
+    QHBoxLayout,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPushButton,
     QTableWidget,
@@ -26,6 +31,7 @@ from PySide6.QtWidgets import (
 from app.config.logging_config import logger
 from app.controllers.xml_importacao_controller import XmlImportacaoController
 from app.services.auth_service import UsuarioAutenticado
+from app.services.cliente_service import ClienteBusca
 from app.services.xml_importacao_service import CandidatoImportacao, EscolhaImportacao
 from app.utils.exceptions import ErroDeNegocio
 from app.utils.formatacao import formatar_reais
@@ -217,6 +223,94 @@ class ProdutosXmlDialog(QDialog):
         self.setLayout(layout)
 
 
+def _rotulo_cliente(cliente: ClienteBusca) -> str:
+    """Como um cliente cadastrado aparece nas escolhas da importação."""
+    rotulo = f"{cliente.nome_principal} (cód. {cliente.id_visivel})"
+    if cliente.nome_alternativo_encontrado:
+        rotulo += f" — também chamado {cliente.nome_alternativo_encontrado}"
+    return rotulo
+
+
+class ClienteParecidoDialog(QDialog):
+    """Antes de criar um cliente novo pela importação, mostra os já
+    cadastrados com nome parecido, para não criar uma conta repetida.
+
+    Depois de ``exec()``: ``cliente_escolhido`` é o cliente a vincular
+    (``None`` = criar o cliente novo mesmo assim); se o diálogo foi
+    cancelado (``exec()`` devolve 0), a importação inteira não acontece.
+    """
+
+    def __init__(
+        self,
+        nome_cliente_xml: str,
+        quantidade_notas: int,
+        total: str,
+        parecidos: list[ClienteBusca],
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.cliente_escolhido: ClienteBusca | None = None
+        self._parecidos = parecidos
+
+        self.setWindowTitle("Já existe cliente parecido?")
+        self.setMinimumWidth(520)
+
+        texto_notas = "1 nota" if quantidade_notas == 1 else f"{quantidade_notas} notas"
+        explicacao = QLabel(
+            f"O XML traz o nome <b>{nome_cliente_xml}</b> ({texto_notas}, {total}), "
+            "que ia virar um <b>cliente novo</b>.<br><br>"
+            "Estes clientes já cadastrados têm nome parecido. Se for um deles, "
+            "selecione e clique em <b>Vincular</b>:"
+        )
+        explicacao.setWordWrap(True)
+
+        self._lista = QListWidget()
+        for cliente in parecidos:
+            self._lista.addItem(QListWidgetItem(_rotulo_cliente(cliente)))
+        self._lista.setCurrentRow(0)
+        self._lista.itemDoubleClicked.connect(lambda _item: self._vincular())
+
+        botao_vincular = QPushButton("Vincular ao selecionado")
+        botao_vincular.setIcon(icone("LINK"))
+        botao_vincular.setMinimumHeight(42)
+        botao_vincular.setProperty("importancia", "primaria")
+        botao_vincular.setDefault(True)  # Enter vincula ao selecionado
+        botao_vincular.clicked.connect(self._vincular)
+
+        botao_criar = QPushButton("Criar cliente novo mesmo assim")
+        botao_criar.setIcon(icone("USER_PLUS"))
+        botao_criar.setMinimumHeight(38)
+        botao_criar.setAutoDefault(False)
+        botao_criar.clicked.connect(self._criar_novo)
+
+        botao_cancelar = QPushButton("Cancelar importação")
+        botao_cancelar.setIcon(icone("X"))
+        botao_cancelar.setMinimumHeight(38)
+        botao_cancelar.setAutoDefault(False)
+        botao_cancelar.clicked.connect(self.reject)
+
+        linha_botoes = QHBoxLayout()
+        linha_botoes.addWidget(botao_cancelar)
+        linha_botoes.addWidget(botao_criar)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(explicacao)
+        layout.addWidget(self._lista)
+        layout.addWidget(botao_vincular)
+        layout.addLayout(linha_botoes)
+
+    def _vincular(self) -> None:
+        linha = self._lista.currentRow()
+        if linha < 0:
+            return
+        self.cliente_escolhido = self._parecidos[linha]
+        self.accept()
+
+    def _criar_novo(self) -> None:
+        self.cliente_escolhido = None
+        self.accept()
+
+
 class ImportarXmlDialog(QDialog):
     """Tela de revisão e importação em lote dos XMLs de venda a prazo pendentes."""
 
@@ -235,6 +329,9 @@ class ImportarXmlDialog(QDialog):
         self._tabela.setHorizontalHeaderLabels(["Nome no XML", "Valor", "Data", "Vincular a"])
         self._tabela.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         ajustar_colunas(self._tabela, 3)  # Vincular a
+        # Altura de linha que cabe a caixa de escolha inteira (sem ela, o
+        # texto da caixa saía cortado embaixo).
+        self._tabela.verticalHeader().setDefaultSectionSize(44)
 
         self._label_status = QLabel()
         self._label_status.setWordWrap(True)
@@ -310,11 +407,8 @@ class ImportarXmlDialog(QDialog):
 
             combo = QComboBox()
             for cliente_candidato in candidato.candidatos_cliente:
-                rotulo = cliente_candidato.nome_principal
-                if cliente_candidato.nome_alternativo_encontrado:
-                    rotulo += f" ({cliente_candidato.nome_alternativo_encontrado})"
-                combo.addItem(rotulo, userData=cliente_candidato.id)
-            combo.addItem("Criar cliente novo", userData=None)
+                combo.addItem(_rotulo_cliente(cliente_candidato), userData=cliente_candidato.id)
+            combo.addItem(icone("USER_PLUS"), "Criar cliente novo", userData=None)
             self._tabela.setCellWidget(linha, 3, combo)
             self._combos.append(combo)
 
@@ -323,8 +417,68 @@ class ImportarXmlDialog(QDialog):
             return
         QMessageBox.warning(self, "Não foi possível listar os XMLs", mensagem)
 
+    def _confirmar_clientes_novos(self) -> bool:
+        """Confere cada nome que vai virar cliente novo antes de importar.
+
+        Primeiro, para cada nome com clientes parecidos já cadastrados,
+        pergunta se é um deles (e, se for, troca a escolha das linhas). Depois
+        pede uma confirmação final com a lista dos clientes que serão criados.
+
+        Returns:
+            False se o usuário desistiu da importação.
+        """
+        # Linhas agrupadas pelo nome do XML: a importação cria um cliente só
+        # por nome, então a pergunta também é uma só por nome.
+        grupos: dict[str, list[int]] = {}
+        for linha, combo in enumerate(self._combos):
+            if combo.currentData() is None:
+                nome = self._candidatos[linha].nome_cliente_xml
+                grupos.setdefault(" ".join(nome.lower().split()), []).append(linha)
+
+        nomes_novos = []
+        for linhas in grupos.values():
+            nome = self._candidatos[linhas[0]].nome_cliente_xml
+            try:
+                parecidos = self._controller.buscar_parecidos(nome)
+            except Exception:
+                logger.exception("Falha ao procurar clientes parecidos com %s.", nome)
+                parecidos = []
+
+            if parecidos:
+                total = sum((self._candidatos[i].valor for i in linhas), Decimal("0"))
+                dialogo = ClienteParecidoDialog(nome, len(linhas), formatar_reais(total), parecidos, self)
+                if not dialogo.exec():
+                    return False
+                escolhido = dialogo.cliente_escolhido
+                if escolhido is not None:
+                    for linha in linhas:
+                        combo = self._combos[linha]
+                        indice = combo.findData(escolhido.id)
+                        if indice < 0:
+                            combo.insertItem(0, _rotulo_cliente(escolhido), userData=escolhido.id)
+                            indice = 0
+                        combo.setCurrentIndex(indice)
+                    continue
+            nomes_novos.append(nome)
+
+        if not nomes_novos:
+            return True
+        lista = "\n".join(f"  • {nome}" for nome in nomes_novos)
+        resposta = QMessageBox.question(
+            self,
+            "Criar clientes novos?",
+            f"Esta importação vai criar {len(nomes_novos)} cliente(s) novo(s):\n\n{lista}\n\n"
+            "Confirma? Se algum já tiver conta, clique em Não e escolha o cliente certo "
+            "na coluna \"Vincular a\".",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return resposta == QMessageBox.StandardButton.Yes
+
     def _confirmar(self) -> None:
         if not self._candidatos:
+            return
+        if not self._confirmar_clientes_novos():
             return
 
         escolhas = [

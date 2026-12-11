@@ -10,11 +10,13 @@ import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from difflib import SequenceMatcher
 from typing import Optional
 
 from app.database.connection import session_scope
+from app.models.compra import StatusCompra
 from app.repositories import cliente_repository, compra_repository, pagamento_repository
-from app.services import historico_service
+from app.services import historico_service, juros_service, quitacao_service
 from app.services.auth_service import UsuarioAutenticado
 from app.services.usuario_service import PermissaoNegadaError
 from app.utils.error_handler import tratar_erros
@@ -158,6 +160,8 @@ class CompraResumo:
     descricao: str | None = None
     # Emissão da nota (compras de XML) ou momento do lançamento (as demais).
     data_hora: datetime | None = None
+    # Juros por atraso de hoje (só compras em aberto; zero sem atraso).
+    juros: Decimal = Decimal("0")
 
 
 @dataclass(frozen=True)
@@ -174,6 +178,10 @@ class ClienteFicha:
     total_em_aberto: Decimal
     confirmado: bool
     limite_fiado: Optional[Decimal]
+    # Pago a mais e ainda não usado (abate sozinho as próximas compras).
+    credito: Decimal = Decimal("0")
+    # Quanto do total_em_aberto é juros por atraso.
+    total_juros: Decimal = Decimal("0")
 
 
 # A partir de quantos dígitos um número digitado também é procurado nos
@@ -317,6 +325,7 @@ class ClienteStatusResumo:
     atrasado: bool
     excedido: bool
     confirmado: bool
+    credito: Decimal = Decimal("0")
 
 
 @tratar_erros
@@ -359,12 +368,15 @@ def listar_clientes_com_status(
         codigo, digitos_telefone = _codigo_e_telefone_do_termo(termo)
         clientes = cliente_repository.listar_ativos(session, termo_normalizado, codigo, digitos_telefone)
         saldos_por_cliente = compra_repository.listar_saldos_e_atrasos(session, data_limite)
+        creditos = pagamento_repository.somar_creditos_por_cliente(session)
+        juros = juros_service.juros_por_cliente(session)
 
         resultado = []
         for cliente in clientes:
             saldo_total, saldo_atrasado = saldos_por_cliente.get(
                 cliente.id, (Decimal("0"), Decimal("0"))
             )
+            saldo_total += juros.get(cliente.id, Decimal("0"))
             telefone = cliente.telefones[0].numero if cliente.telefones else None
             resultado.append(
                 ClienteStatusResumo(
@@ -377,12 +389,13 @@ def listar_clientes_com_status(
                     atrasado=saldo_atrasado > 0,
                     excedido=cliente.limite_fiado is not None and saldo_total > cliente.limite_fiado,
                     confirmado=cliente.confirmado,
+                    credito=creditos.get(cliente.id, Decimal("0")),
                 )
             )
         return resultado
 
 
-def _montar_ficha(cliente_id_str: str, session) -> ClienteFicha:  # type: ignore[no-untyped-def]
+def _montar_ficha(cliente_id_str: str, session, ate: date | None = None) -> ClienteFicha:  # type: ignore[no-untyped-def]
     """Monta o DTO de ficha a partir de um cliente já carregado na sessão."""
     cliente = cliente_repository.buscar_por_id(session, uuid.UUID(cliente_id_str))
     if cliente is None or not cliente.ativo:
@@ -390,6 +403,16 @@ def _montar_ficha(cliente_id_str: str, session) -> ClienteFicha:  # type: ignore
 
     compras = compra_repository.listar_por_cliente(session, cliente.id)
     total_em_aberto = compra_repository.calcular_total_em_aberto(session, cliente.id)
+
+    # Juros por atraso de cada compra em aberto, na data pedida (hoje, se nenhuma).
+    configuracao_juros = juros_service.configuracao_atual(session)
+    ate = ate or date.today()
+    juros_por_compra = {
+        c.id: juros_service.juros_da_compra(c, ate, configuracao_juros)
+        for c in compras
+        if c.status != StatusCompra.QUITADA
+    }
+    total_juros = sum(juros_por_compra.values(), Decimal("0"))
 
     return ClienteFicha(
         id=str(cliente.id),
@@ -408,21 +431,26 @@ def _montar_ficha(cliente_id_str: str, session) -> ClienteFicha:  # type: ignore
                 origem_nfe_xml=c.origem_nfe_xml,
                 descricao=c.descricao,
                 data_hora=c.data_hora_emissao or c.criado_em,
+                juros=juros_por_compra.get(c.id, Decimal("0")),
             )
             for c in compras
         ],
-        total_em_aberto=total_em_aberto,
+        total_em_aberto=total_em_aberto + total_juros,
+        total_juros=total_juros,
         confirmado=cliente.confirmado,
         limite_fiado=cliente.limite_fiado,
+        credito=quitacao_service.credito_do_cliente(session, cliente.id),
     )
 
 
 @tratar_erros
-def obter_ficha(cliente_id: str) -> ClienteFicha:
+def obter_ficha(cliente_id: str, ate: date | None = None) -> ClienteFicha:
     """Monta a ficha completa de um cliente (dados + compras + total em aberto).
 
     Args:
         cliente_id: UUID (como texto) do cliente.
+        ate: Data para calcular os juros por atraso (padrão: hoje) — a tela
+            de recebimento usa a data do pagamento.
 
     Returns:
         A :class:`ClienteFicha` do cliente.
@@ -431,7 +459,7 @@ def obter_ficha(cliente_id: str) -> ClienteFicha:
         ValueError: Se o cliente não existir ou estiver inativo.
     """
     with session_scope() as session:
-        return _montar_ficha(cliente_id, session)
+        return _montar_ficha(cliente_id, session, ate)
 
 
 @tratar_erros
@@ -584,6 +612,78 @@ def _exigir_administrador(usuario_logado: UsuarioAutenticado) -> None:
         raise PermissaoNegadaError("Apenas administradores podem mesclar clientes duplicados.")
 
 
+# Palavras que não ajudam a dizer se dois nomes são da mesma pessoa.
+_PALAVRAS_IGNORADAS_NOS_NOMES = {"de", "da", "do", "das", "dos", "e"}
+
+# A partir de quanto (0 a 1) um nome conta como "parecido".
+_SEMELHANCA_MINIMA = 0.8
+
+
+def _semelhanca_de_nomes(nome_a: str, nome_b: str) -> float:
+    """Quão parecidos são dois nomes já normalizados, de 0 (nada) a 1 (iguais).
+
+    Considera o melhor de dois critérios: o texto inteiro (pega erros de
+    digitação, como "Aparecida"/"Aparesida") e as palavras em comum (pega
+    nome incompleto ou em outra ordem, como "Jose Silva"/"Jose Carlos da
+    Silva"). Para as palavras, cada uma do nome menor é comparada com a mais
+    parecida do maior.
+    """
+    texto = SequenceMatcher(None, nome_a, nome_b).ratio()
+
+    palavras_a = [p for p in nome_a.split() if p not in _PALAVRAS_IGNORADAS_NOS_NOMES]
+    palavras_b = [p for p in nome_b.split() if p not in _PALAVRAS_IGNORADAS_NOS_NOMES]
+    if not palavras_a or not palavras_b:
+        return texto
+    menor, maior = sorted((palavras_a, palavras_b), key=len)
+    notas = [max(SequenceMatcher(None, p, q).ratio() for q in maior) for p in menor]
+    # Só vale pelas palavras se quase todas baterem: um "Maria" sozinho em
+    # comum não faz "Maria Jose" parecida com "Maria Aparecida".
+    palavras = sum(notas) / len(notas) if min(notas) >= 0.8 else 0.0
+    return max(texto, palavras)
+
+
+@tratar_erros
+def buscar_parecidos(nome: str, limite: int = 6) -> list[ClienteBusca]:
+    """Clientes ativos com nome principal ou apelido parecido com ``nome``.
+
+    Usada antes de criar um cliente novo pela importação de XML, para não
+    criar sem querer uma conta repetida: diferente de :func:`buscar_clientes`
+    (que procura o texto contido no nome), aceita erros de digitação,
+    palavras faltando e nomes em outra ordem.
+
+    Returns:
+        Até ``limite`` clientes, do mais parecido para o menos.
+        ``nome_alternativo_encontrado`` traz o apelido, quando foi por ele.
+    """
+    nome_normalizado = normalizar_texto(nome)
+    if not nome_normalizado:
+        return []
+
+    with session_scope() as session:
+        pontuados = []
+        for cliente in cliente_repository.listar_ativos_com_nomes_alternativos(session):
+            melhor = (_semelhanca_de_nomes(nome_normalizado, cliente.nome_principal_normalizado), None)
+            for alternativo in cliente.nomes_alternativos:
+                if alternativo.ativo:
+                    nota = _semelhanca_de_nomes(nome_normalizado, alternativo.nome_normalizado)
+                    if nota > melhor[0]:
+                        melhor = (nota, alternativo.nome)
+            if melhor[0] >= _SEMELHANCA_MINIMA:
+                pontuados.append((melhor[0], cliente, melhor[1]))
+
+        pontuados.sort(key=lambda item: (-item[0], item[1].nome_principal_normalizado))
+        return [
+            ClienteBusca(
+                id=str(cliente.id),
+                id_visivel=cliente.id_visivel,
+                nome_principal=cliente.nome_principal,
+                nome_alternativo_encontrado=alternativo,
+                confirmado=cliente.confirmado,
+            )
+            for _nota, cliente, alternativo in pontuados[:limite]
+        ]
+
+
 @tratar_erros
 def listar_grupos_duplicados(usuario_logado: UsuarioAutenticado) -> list[GrupoDuplicados]:
     """Agrupa os clientes ativos por nome principal (normalizado), para detectar duplicados.
@@ -680,3 +780,7 @@ def mesclar_clientes(
                 valor_antigo=f"nome_principal={duplicado.nome_principal}",
                 valor_novo=f"mesclado_em={principal.id}",
             )
+
+        # Crédito de uma conta e dívida da outra se encontram: o crédito já
+        # abate as compras em aberto do cliente mesclado.
+        quitacao_service.aplicar_credito(session, principal.id)

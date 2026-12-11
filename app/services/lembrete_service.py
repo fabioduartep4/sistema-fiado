@@ -53,6 +53,8 @@ def montar_lembrete(cliente_id: str, dias_atraso: int = DIAS_ATRASO_PADRAO) -> L
     """
     ficha = cliente_service.obter_ficha(cliente_id)
     total = formatar_reais(ficha.total_em_aberto)
+    if ficha.total_juros > 0:
+        total += f" (já com {formatar_reais(ficha.total_juros)} de juros por atraso)"
 
     if ficha.limite_fiado is not None and ficha.total_em_aberto > ficha.limite_fiado:
         mensagem = montar_mensagem_lembrete_limite(

@@ -30,12 +30,15 @@ from PySide6.QtWidgets import (
 )
 
 from app.config.logging_config import logger
-from app.services import auth_service, backup_service, xml_importacao_service
+from app.services import auth_service, backup_service, notificacao_service, xml_importacao_service
 from app.services.auth_service import UsuarioAutenticado
 from app.views.backup_view import BackupView
 from app.views.clientes_view import ClientesView
 from app.views.configuracoes_view import ConfiguracoesView
+from app.views.notificacoes_view import NotificacoesDialog
+from app.views.adicionar_compra_view import AdicionarCompraDialog
 from app.views.novo_lancamento_dialog import NovoLancamentoDialog
+from app.views.receber_conta_view import ReceberContaDialog
 from app.views.painel_inicio_view import PainelInicioView
 from app.views.relatorio_view import RelatorioView
 from app.views.saldos_view import SaldosView
@@ -44,6 +47,7 @@ from app.utils.icons import icone
 from app.versao import VERSAO
 
 _INTERVALO_VERIFICACAO_BACKUP_MS = 60 * 60 * 1000  # verifica a cada hora
+_INTERVALO_VERIFICACAO_NOTIFICACOES_MS = 60 * 1000  # confere o sininho a cada minuto
 _LARGURA_SIDEBAR = 230
 
 
@@ -132,6 +136,15 @@ class MainWindow(QMainWindow):
 
         self._atalho_buscar_cliente = QShortcut(QKeySequence("Ctrl+F"), self)
         self._atalho_buscar_cliente.activated.connect(lambda: self._focar_clientes(view_clientes))
+
+        # F2/F3: lançar compra / receber de qualquer tela, só com o teclado
+        # (a busca do cliente começa já com o cursor no campo).
+        self._atalho_nova_compra = QShortcut(QKeySequence("F2"), self)
+        self._atalho_nova_compra.activated.connect(
+            lambda: AdicionarCompraDialog(self._usuario, parent=self).exec()
+        )
+        self._atalho_receber = QShortcut(QKeySequence("F3"), self)
+        self._atalho_receber.activated.connect(lambda: ReceberContaDialog(self._usuario, parent=self).exec())
 
         self._atalho_sair = QShortcut(QKeySequence("Ctrl+Q"), self)
         self._atalho_sair.activated.connect(self.close)
@@ -249,19 +262,63 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(20, 14, 20, 14)
 
         botao_novo_lancamento = QPushButton("+ Novo Lançamento")
+        botao_novo_lancamento.setToolTip("Atalhos: F2 = Compra, F3 = Pagamento")
         botao_novo_lancamento.setProperty("importancia", "primaria")
         botao_novo_lancamento.clicked.connect(self._abrir_novo_lancamento)
 
         botao_sino = QPushButton()
         botao_sino.setIcon(icone("BELL"))
-        botao_sino.setToolTip("Notificações (em breve)")
-        botao_sino.setEnabled(False)
         botao_sino.setFlat(True)
+        self._botao_sino = botao_sino
+        if self._usuario.eh_administrador:
+            # Só o Administrador recebe os avisos do que os Funcionários fazem.
+            botao_sino.setToolTip("Notificações")
+            botao_sino.clicked.connect(self._abrir_notificacoes)
+            self._timer_notificacoes = QTimer(self)
+            self._timer_notificacoes.setInterval(_INTERVALO_VERIFICACAO_NOTIFICACOES_MS)
+            self._timer_notificacoes.timeout.connect(self._atualizar_contagem_notificacoes)
+            self._timer_notificacoes.start()
+            self._atualizar_contagem_notificacoes()
+        else:
+            botao_sino.setToolTip("Notificações (só para administrador)")
+            botao_sino.setEnabled(False)
 
         layout.addStretch()
         layout.addWidget(botao_novo_lancamento)
         layout.addWidget(botao_sino)
         return cabecalho
+
+    def _atualizar_contagem_notificacoes(self) -> None:
+        try:
+            quantidade = notificacao_service.contar_nao_lidas(self._usuario)
+        except Exception:
+            logger.exception("Falha ao contar as notificações.")
+            return
+        # O número aparece ao lado do sino, em vermelho, só quando há novidade.
+        self._botao_sino.setText(f" {quantidade}" if quantidade else "")
+        self._botao_sino.setStyleSheet(
+            "QPushButton { color: #dc2626; font-weight: bold; }" if quantidade else ""
+        )
+        self._botao_sino.setToolTip(
+            f"Notificações: {quantidade} nova(s)" if quantidade else "Notificações"
+        )
+
+    def _abrir_notificacoes(self) -> None:
+        try:
+            notificacoes = notificacao_service.listar(self._usuario)
+        except Exception:
+            logger.exception("Falha ao listar as notificações.")
+            QMessageBox.critical(self, "Erro inesperado", "Não foi possível carregar as notificações.")
+            return
+        NotificacoesDialog(notificacoes, self).exec()
+        try:
+            if notificacoes:
+                notificacao_service.marcar_como_lidas(
+                    self._usuario, max(n.data_hora for n in notificacoes)
+                )
+        except Exception:
+            logger.exception("Falha ao marcar as notificações como lidas.")
+        self._atualizar_contagem_notificacoes()
 
     def _abrir_novo_lancamento(self) -> None:
         dialogo = NovoLancamentoDialog(self._usuario, self)

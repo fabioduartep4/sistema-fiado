@@ -17,9 +17,11 @@ aparece ao abrir a ficha do cliente.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -33,6 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.config.logging_config import logger
+from app.config.tema import cores_do_tema_aplicado
 from app.controllers.cliente_controller import ClienteController
 from app.services.auth_service import UsuarioAutenticado
 from app.services.cliente_service import ClienteStatusResumo
@@ -80,6 +83,7 @@ class ClientesView(QWidget):
         self._timer_busca.timeout.connect(self._carregar)
         self._campo_busca.textChanged.connect(lambda _texto: self._timer_busca.start())
         self._campo_busca.returnPressed.connect(self._enter_na_busca)
+        self._campo_busca.installEventFilter(self)  # setas andam pela lista
 
         botao_novo_cliente = QPushButton("+ Novo Cliente")
         botao_novo_cliente.setIcon(icone("USER_PLUS"))
@@ -182,7 +186,13 @@ class ClientesView(QWidget):
                 nome += " (pendente de confirmação)"
             self._tabela.setItem(linha, 0, QTableWidgetItem(nome))
             self._tabela.setItem(linha, 1, QTableWidgetItem(cliente.telefone or "-"))
-            self._tabela.setItem(linha, 2, item_valor(formatar_reais(cliente.saldo)))
+            if cliente.credito > 0:
+                # Pagou a mais: mostra o crédito, em verde, no lugar do saldo.
+                item_saldo = item_valor(f"Crédito {formatar_reais(cliente.credito)}")
+                item_saldo.setForeground(QColor(cores_do_tema_aplicado()["sucesso"]))
+            else:
+                item_saldo = item_valor(formatar_reais(cliente.saldo))
+            self._tabela.setItem(linha, 2, item_saldo)
             texto_limite = f"{formatar_reais(cliente.limite_fiado)}" if cliente.limite_fiado is not None else "-"
             self._tabela.setItem(linha, 3, item_valor(texto_limite))
             item_status = QTableWidgetItem(self._texto_status(cliente))
@@ -240,6 +250,8 @@ class ClientesView(QWidget):
             return "⚠ Excedido"
         if cliente.saldo > 0:
             return "Normal"
+        if cliente.credito > 0:
+            return "Crédito"
         return "-"
 
     def _abrir_ficha_da_linha(self, linha: int, _coluna: int) -> None:
@@ -254,8 +266,27 @@ class ClientesView(QWidget):
     def abrir_novo_cliente(self) -> None:
         """Abre o diálogo de cadastro de cliente (botão "+ Novo Cliente" ou Ctrl+N)."""
         dialogo = CadastrarClienteDialog(self._usuario_logado, self)
-        dialogo.exec()
+        if dialogo.exec() == QDialog.DialogCode.Accepted and dialogo.cliente_id:
+            # Já abre a ficha do cliente novo, pronta para a primeira compra (F2).
+            self._carregar()
+            FichaClienteView(self._usuario_logado, dialogo.cliente_id, self).exec()
         self._carregar()
+
+    def eventFilter(self, objeto, evento) -> bool:  # noqa: N802 (nome exigido pelo Qt)
+        """Setas para cima/baixo na busca andam pela lista (Enter abre a ficha)."""
+        if objeto is self._campo_busca and evento.type() == QEvent.Type.KeyPress:
+            passo = {Qt.Key.Key_Down: 1, Qt.Key.Key_Up: -1}.get(evento.key())
+            if passo is not None:
+                if self._timer_busca.isActive():
+                    self._timer_busca.stop()
+                    self._carregar()
+                total = self._tabela.rowCount()
+                if total:
+                    linha = max(0, min(total - 1, self._tabela.currentRow() + passo))
+                    self._tabela.selectRow(linha)
+                    self._tabela.scrollToItem(self._tabela.item(linha, 0))
+                return True
+        return super().eventFilter(objeto, evento)
 
     def _enter_na_busca(self) -> None:
         """Enter na busca abre a ficha da linha selecionada (ou da primeira)."""

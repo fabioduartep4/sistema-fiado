@@ -11,7 +11,7 @@ from datetime import date as date_
 from decimal import Decimal
 from typing import TYPE_CHECKING, Optional
 
-from sqlalchemy import Date, ForeignKey, Numeric, String
+from sqlalchemy import Boolean, Date, ForeignKey, Numeric, String, false
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -49,6 +49,15 @@ class Pagamento(Base, ColunasComunsMixin):
         UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=False, index=True
     )
     observacoes: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    # Quanto passou do que o cliente devia e virou crédito (só informativo: o
+    # crédito disponível é o que ainda não foi aplicado em compra nenhuma).
+    valor_credito_gerado: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), default=Decimal("0"), server_default="0", nullable=False
+    )
+    # O Administrador dispensou os juros por atraso neste recebimento.
+    juros_dispensado: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
 
     cliente: Mapped["Cliente"] = relationship(back_populates="pagamentos")
     recebido_por: Mapped["Usuario"] = relationship()

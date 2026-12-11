@@ -215,6 +215,9 @@ def criar_compra_resto(
         data=data,
         eh_resto=True,
         compra_origem_id=compra_origem.id,
+        # Os juros do Resto contam da data da compra original: pagar uma
+        # parte não reinicia o prazo.
+        data_inicio_juros=compra_origem.data_inicio_juros or compra_origem.data,
     )
     session.add(resto)
     session.flush()

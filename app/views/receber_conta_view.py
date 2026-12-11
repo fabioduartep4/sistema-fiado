@@ -17,8 +17,9 @@ from __future__ import annotations
 from decimal import Decimal, InvalidOperation
 from typing import Optional
 
-from PySide6.QtCore import QDate, QTimer, Qt, Signal
+from PySide6.QtCore import QDate, QEvent, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QDateEdit,
     QDialog,
     QHBoxLayout,
@@ -49,6 +50,7 @@ from app.views.componentes import (
     TAMANHO_MINIMO_DIALOGO_LANCAMENTO,
     CampoBuscaClienteWidget,
     desligar_botao_padrao,
+    preparar_para_teclado,
 )
 
 
@@ -81,6 +83,7 @@ class ReceberContaView(QWidget):
         self._cliente_id: Optional[str] = None
         self._nome_cliente_selecionado: Optional[str] = None
         self._havia_selecao = False
+        self._total_devido = Decimal("0")  # do cliente escolhido; acima disso vira crédito
         self._estado_ao_pressionar: tuple = (None, None)
 
         self._paginas = QStackedWidget()
@@ -129,8 +132,9 @@ class ReceberContaView(QWidget):
 
         self._lista_compras_abertas = QListWidget()
         self._lista_compras_abertas.setMaximumHeight(150)
-        self._lista_compras_abertas.setSelectionMode(QListWidget.SelectionMode.NoSelection)
-        self._lista_compras_abertas.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        # Pelo teclado: Tab chega na lista, as setas andam e Espaço marca/desmarca.
+        self._lista_compras_abertas.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
+        self._lista_compras_abertas.installEventFilter(self)
         self._lista_compras_abertas.itemChanged.connect(self._atualizar_selecao)
         self._lista_compras_abertas.itemPressed.connect(self._guardar_estado_ao_pressionar)
         self._lista_compras_abertas.itemClicked.connect(self._alternar_ao_clicar_na_linha)
@@ -169,6 +173,20 @@ class ReceberContaView(QWidget):
         self._campo_data.setDisplayFormat("dd/MM/yyyy")
         self._campo_data.setMinimumHeight(36)
 
+        # Os juros por atraso dependem da data do pagamento: mudou a data, recalcula.
+        self._campo_data.dateChanged.connect(self._recarregar_contas)
+
+        # Só aparece para o Administrador, e só quando há juros na conta.
+        self._caixa_dispensar_juros = QCheckBox("Dispensar juros por atraso")
+        self._caixa_dispensar_juros.setProperty("papel", "caixa_visivel")
+        self._caixa_dispensar_juros.setVisible(False)
+        self._caixa_dispensar_juros.toggled.connect(self._recarregar_contas)
+
+        # Embaixo do total: quanto dele é juros, e o crédito do cliente.
+        self._label_detalhe_total = QLabel()
+        self._label_detalhe_total.setProperty("papel", "secundario")
+        self._label_detalhe_total.setVisible(False)
+
         self._label_recebido_por = QLabel(f"Recebido por: {self._usuario_logado.nome}")
 
         self._campo_observacoes = QTextEdit()
@@ -188,6 +206,8 @@ class ReceberContaView(QWidget):
         layout.addWidget(dica_selecao)
         layout.addWidget(self._lista_compras_abertas)
         layout.addLayout(layout_total)
+        layout.addWidget(self._label_detalhe_total)
+        layout.addWidget(self._caixa_dispensar_juros)
         layout.addWidget(self._label_valor)
         layout.addWidget(self._campo_valor_pago)
         layout.addWidget(QLabel("Data do pagamento:"))
@@ -204,7 +224,12 @@ class ReceberContaView(QWidget):
         self._label_cliente_selecionado.setText(f"Cliente: {nome_principal}")
         self._botao_trocar_cliente.setVisible(not self._cliente_bloqueado)
 
+        self._caixa_dispensar_juros.blockSignals(True)
+        self._caixa_dispensar_juros.setChecked(False)
+        self._caixa_dispensar_juros.blockSignals(False)
+        self._campo_data.blockSignals(True)
         self._campo_data.setDate(QDate(obter_data_padrao()))
+        self._campo_data.blockSignals(False)
         self._carregar_contas_em_aberto(cliente_id)
 
         self._paginas.setCurrentIndex(1)
@@ -221,16 +246,21 @@ class ReceberContaView(QWidget):
         self._paginas.setCurrentIndex(0)
         self._campo_busca_cliente.focar_campo()
 
+    def _recarregar_contas(self, *_args) -> None:
+        if self._cliente_id is not None:
+            self._carregar_contas_em_aberto(self._cliente_id)
+
     def _carregar_contas_em_aberto(self, cliente_id: str) -> None:
         # Sem sinais enquanto a lista é remontada: cada item novo dispararia
         # itemChanged e recalcularia a seleção no meio do caminho.
         self._lista_compras_abertas.blockSignals(True)
         self._lista_compras_abertas.clear()
         try:
-            ficha = self._cliente_controller.ficha(cliente_id)
+            ficha = self._cliente_controller.ficha(cliente_id, self._campo_data.date().toPython())
         except Exception:
             logger.exception("Falha ao carregar contas em aberto do cliente %s.", cliente_id)
             self._label_total_em_aberto.setText("Total em aberto: R$ 0,00")
+            self._total_devido = Decimal("0")
             self._lista_compras_abertas.blockSignals(False)
             self._atualizar_selecao()
             return
@@ -238,20 +268,53 @@ class ReceberContaView(QWidget):
         compras_abertas = sorted(
             (c for c in ficha.compras if c.status != "quitada"), key=lambda c: c.data
         )
+        dispensar = self._caixa_dispensar_juros.isChecked()
+        self._caixa_dispensar_juros.setVisible(self._usuario_logado.eh_administrador and ficha.total_juros > 0)
+        self._caixa_dispensar_juros.setText(
+            f"Dispensar os juros por atraso ({formatar_reais(ficha.total_juros)})"
+        )
         if not compras_abertas:
             self._lista_compras_abertas.addItem("Nenhuma conta em aberto.")
         for compra in compras_abertas:
             rotulo_resto = " [Resto]" if compra.eh_resto else ""
             data_formatada = compra.data.strftime("%d/%m/%Y")
-            item = QListWidgetItem(f"{formatar_reais(compra.valor)} — {data_formatada}{rotulo_resto}")
+            juros = Decimal("0") if dispensar else compra.juros
+            rotulo_juros = f" + {formatar_reais(juros)} de juros" if juros > 0 else ""
+            item = QListWidgetItem(
+                f"{formatar_reais(compra.valor)}{rotulo_juros} — {data_formatada}{rotulo_resto}"
+            )
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Unchecked)
-            item.setData(Qt.ItemDataRole.UserRole, (compra.id, compra.valor))
+            # Marcar a conta soma o que ela deve de fato: compra + juros.
+            item.setData(Qt.ItemDataRole.UserRole, (compra.id, compra.valor + juros))
             self._lista_compras_abertas.addItem(item)
         self._lista_compras_abertas.blockSignals(False)
 
-        self._label_total_em_aberto.setText(f"Total em aberto: {formatar_reais(ficha.total_em_aberto)}")
+        juros_cobrados = Decimal("0") if dispensar else ficha.total_juros
+        self._total_devido = ficha.total_em_aberto - ficha.total_juros + juros_cobrados
+        self._label_total_em_aberto.setText(f"Total em aberto: {formatar_reais(self._total_devido)}")
+        detalhes = []
+        if juros_cobrados > 0:
+            detalhes.append(f"Inclui {formatar_reais(juros_cobrados)} de juros por atraso.")
+        if ficha.credito > 0:
+            detalhes.append(f"O cliente tem {formatar_reais(ficha.credito)} de crédito.")
+        self._label_detalhe_total.setText("  ".join(detalhes))
+        self._label_detalhe_total.setVisible(bool(detalhes))
         self._atualizar_selecao()
+
+    def eventFilter(self, objeto, evento) -> bool:  # noqa: N802 (nome exigido pelo Qt)
+        """Espaço (ou Enter) na lista de contas marca/desmarca a conta selecionada."""
+        if (
+            objeto is self._lista_compras_abertas
+            and evento.type() == QEvent.Type.KeyPress
+            and evento.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter)
+        ):
+            item = self._lista_compras_abertas.currentItem()
+            if item is not None and item.data(Qt.ItemDataRole.UserRole) is not None:
+                marcado = item.checkState() == Qt.CheckState.Checked
+                item.setCheckState(Qt.CheckState.Unchecked if marcado else Qt.CheckState.Checked)
+            return True
+        return super().eventFilter(objeto, evento)
 
     def _guardar_estado_ao_pressionar(self, item: QListWidgetItem) -> None:
         self._estado_ao_pressionar = (item, item.checkState())
@@ -347,9 +410,26 @@ class ReceberContaView(QWidget):
         observacoes = self._campo_observacoes.toPlainText().strip() or None
         ids_marcados = [compra_id for compra_id, _valor in self._compras_marcadas()]
 
+        total_devido = self._total_devido
+        if not ids_marcados and valor_pago > total_devido:
+            # Pagar a mais é permitido: a diferença vira crédito do cliente.
+            a_mais = valor_pago - total_devido
+            resposta = QMessageBox.question(
+                self,
+                "Pagamento maior que a conta",
+                f"O valor passa do total em aberto ({formatar_reais(total_devido)}) em "
+                f"{formatar_reais(a_mais)}.\n\nEssa diferença fica como crédito do cliente e "
+                "abate sozinha as próximas compras. Confirmar?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if resposta != QMessageBox.StandardButton.Yes:
+                return
+
         try:
             resultado = self._pagamento_controller.registrar(
-                self._cliente_id, valor_pago, data_pagamento, observacoes, ids_marcados or None
+                self._cliente_id, valor_pago, data_pagamento, observacoes, ids_marcados or None,
+                dispensar_juros=self._caixa_dispensar_juros.isVisible() and self._caixa_dispensar_juros.isChecked(),
             )
         except (ErroDeNegocio, ValueError) as exc:
             QMessageBox.warning(self, "Não foi possível registrar o pagamento", str(exc))
@@ -368,8 +448,19 @@ class ReceberContaView(QWidget):
             quantidade = len(ids_marcados)
             texto_contas = "1 conta quitada" if quantidade == 1 else f"{quantidade} contas quitadas"
             mensagem = f"Pagamento de {formatar_reais(resultado.valor_pago)} registrado. {texto_contas}."
+        elif resultado.valor_credito_gerado >= resultado.valor_pago:
+            mensagem = f"Pagamento de {formatar_reais(resultado.valor_pago)} registrado."
         else:
             mensagem = f"Pagamento de {formatar_reais(resultado.valor_pago)} registrado. Conta quitada."
+        if resultado.valor_juros_pago > 0:
+            mensagem += f"\nInclui {formatar_reais(resultado.valor_juros_pago)} de juros por atraso."
+        if resultado.juros_dispensado:
+            mensagem += "\nJuros por atraso dispensados."
+        if resultado.valor_credito_gerado > 0:
+            mensagem += (
+                f"\n\n{formatar_reais(resultado.valor_credito_gerado)} ficaram como crédito do "
+                "cliente e vão abater as próximas compras."
+            )
 
         caixa = QMessageBox(self)
         caixa.setWindowTitle("Pagamento registrado")
@@ -387,6 +478,9 @@ class ReceberContaView(QWidget):
                 recebido_por=self._usuario_logado.nome,
                 observacoes=observacoes,
                 valor_resto_gerado=resultado.valor_resto_gerado,
+                valor_credito_gerado=resultado.valor_credito_gerado,
+                valor_juros_pago=resultado.valor_juros_pago,
+                juros_dispensado=resultado.juros_dispensado,
             )
             exibir_pre_visualizacao_impressao(self, "Comprovante de Pagamento", html)
 
@@ -434,6 +528,7 @@ class ReceberContaDialog(QDialog):
         layout.addWidget(botao_fechar)
         self.setLayout(layout)
         desligar_botao_padrao(self)
+        preparar_para_teclado(self)
 
     def showEvent(self, evento) -> None:  # noqa: N802 (nome exigido pelo Qt)
         super().showEvent(evento)
